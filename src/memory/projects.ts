@@ -158,10 +158,10 @@ function load(file: string): Record<string, Project> {
   return {};
 }
 
-function writeAtomic(file: string, text: string) {
+export function writeAtomic(file: string, text: string, wait = busyMs) {
   const temp = `${file}.${process.pid}.tmp`;
   writeFileSync(temp, text);
-  const deadline = Date.now() + busyMs;
+  const deadline = Date.now() + wait;
   for (;;) {
     try {
       return renameSync(temp, file);
@@ -175,7 +175,7 @@ function writeAtomic(file: string, text: string) {
   }
 }
 
-export function registerProject(cwd: string): Project | undefined {
+export function registerProject(cwd: string, wait = busyMs): Project | undefined {
   const root = findRoot(cwd);
   if (!root) return undefined;
   const git = gitDirs(root);
@@ -189,7 +189,7 @@ export function registerProject(cwd: string): Project | undefined {
     governanceFiles: GOVERNANCE.filter((f) => existsSync(join(root, f))),
     preferredPacks: [...new Set(PACKS.filter(([names]) => names.some((n) => stack.includes(n))).flatMap(([, packs]) => packs))],
   };
-  const d = db();
+  const d = db(wait);
   const key = fold(main);
   const file = join(dataDir(), "projects.json");
   const owned = () => (d.query("SELECT slug FROM slugs WHERE path = ?").get(key) as { slug: string } | null)?.slug;
@@ -221,7 +221,7 @@ export function registerProject(cwd: string): Project | undefined {
     }
     const project: Project = { slug, ...details, lastActiveAt: now() };
     projects[slug] = project;
-    writeAtomic(file, JSON.stringify({ version: FORMAT, projects }, null, 2) + "\n");
+    writeAtomic(file, JSON.stringify({ version: FORMAT, projects }, null, 2) + "\n", wait);
     return project;
   });
   try {

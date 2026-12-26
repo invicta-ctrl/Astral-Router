@@ -286,11 +286,19 @@ function locate(parts: string[]) {
   return two ? { skill: two, rest: parts.slice(2) } : { skill: skills.get(parts[0] ?? ""), rest: parts.slice(1) };
 }
 
+const isMainFile = (rest: string[]) => !rest.length || (rest.length === 1 && rest[0] === "SKILL.md");
+
+/** Which skill a path names, where it is, and whether the path is its main file. */
+export function named(path: string) {
+  const { skill, rest } = locate(segments(path));
+  return skill && { slug: skill.slug, root: skill.root, main: isMainFile(rest) };
+}
+
 export function readSkill(path: string, startLine?: number, endLine?: number) {
   refresh();
   const { skill, rest } = locate(segments(path));
   if (!skill) throw new Error(`Unknown skill in "${path}". Use fs_list or route_task.`);
-  const isMain = !rest.length || (rest.length === 1 && rest[0] === "SKILL.md");
+  const isMain = isMainFile(rest);
   const real = resolveIn(skill, isMain ? [skill.main] : rest);
   if (statSync(real).isDirectory()) throw new Error(`"${path}" is a folder; list it with fs_list.`);
   const bytes = readFileSync(real);

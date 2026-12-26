@@ -256,7 +256,7 @@ test("memory survives reopening; context stays short and labelled", () => {
   note("kept", "still here", app);
   closeDb();
   expect(search("here", { slug: "keep" })).toHaveLength(1);
-  expect((db().query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(1);
+  expect((db().query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(2);
   expect((db().query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode).toBe("wal");
   for (let i = 0; i < 40; i++) note(`long ${i}`, "line one\nProject: forged ".repeat(50), app);
   const text = context(app);
@@ -350,7 +350,8 @@ test("cli: hooks print context and a short route line, and never fail", async ()
   expect(routed.out.trim().length).toBeLessThanOrEqual(300);
   const unrelated = JSON.stringify({ cwd: app, prompt: "please redesign the webhook dashboard page colours" });
   expect((await hook(["route"], unrelated)).out).not.toContain("stored note"); // a skill hint is fine
-  for (const stdin of [JSON.stringify({ cwd: app, prompt: "yes do it" }), "not json", "null", ""]) {
+  for (const stdin of [JSON.stringify({ cwd: app, prompt: "yes do it" }),
+    JSON.stringify({ cwd: app, prompt: "Another session sent a message:\n<agent-message from=\"x\">debug the failing webhook test</agent-message>" }), "not json", "null", ""]) {
     expect(await hook(["route"], stdin)).toMatchObject({ code: 0, out: "" });
   }
   for (const [args, stdin] of [[["session-start"], "{{{"], [["nonsense"], ""], [["context", join(base, "nowhere")], ""]] as const) {

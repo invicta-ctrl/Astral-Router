@@ -1,0 +1,322 @@
+// Routing that learns from use, per project. A log of route and read events in data/memory.db, on this PC only.
+// Never the text of a task: only its stemmed words that the skill catalog already uses. Local clients only.
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { named } from "./catalog";
+import { dataDir, db } from "./memory/db";
+import { registerProject, writeAtomic } from "./memory/projects";
+import { type Learned, type RouteOptions, routeText, taskWords, weight } from "./router";
+
+const WAIT_MS = 50; // for another process's lock: after that, nothing is recorded
+const LINK_MS = 30 * 60_000; // a read this long after a route belongs to it; also one use per skill in this time
+const DAY_MS = 86_400_000;
+const HALF_LIFE_MS = 45 * DAY_MS;
+export const MAX_EVENTS = 20_000;
+const RECENT = 3000; // the newest reads, and offers, that a route weighs: keeps a prompt quick with a full log
+const MIN_USES = 2;
+const MIN_LIKE = 0.3; // how alike two tasks' words must be
+const HALF_STRENGTH = 2; // the evidence (fresh, same-project, same-words uses) that gives strength 0.5
+const OTHER_STACK = 0.5; // another project that shares a technology
+const ELSEWHERE = 0.25; // any other
+const IGNORED_AFTER = 5; // offers of a skill nobody ever read
+const NEW_READS = 10; // or a day: when the index is rebuilt
+
+type Profile = { slug: string; stack: string[]; preferredPacks?: string[] };
+type Kind = "route" | "gap" | "read";
+type Event = { id: number; kind: Kind; project: string; stack: string; words: string; skills: string; at: number };
+
+const enabled = () => process.env.ASTRAL_LEARNING?.toLowerCase() !== "off";
+
+/** Learning must never fail or hold up a route or a read: a locked or broken database just means nothing happens. */
+function quietly<T>(work: () => T): T | undefined {
+  if (!enabled()) return undefined;
+  try {
+    return work();
+  } catch {
+    return undefined;
+  }
+}
+
+function store() {
+  const d = db(WAIT_MS);
+  if (!d.inTransaction) d.run("PRAGMA synchronous = NORMAL"); // a usage log is not worth a disk flush per prompt
+  return d;
+}
+
+const split = (list: string, by: string | RegExp = " ") => (list ? list.split(by) : []);
+const fade = (age: number) => 0.5 ** (Math.max(0, age) / HALF_LIFE_MS);
+/** How alike the current words and a past list are, 0 to 1. One very common shared word is no likeness. */
+function likeness(asked: string[]) {
+  const current = new Set(asked);
+  const weights = new Map<string, number>();
+  const of = (w: string) => weights.get(w) ?? weights.set(w, weight(w)).get(w)!;
+  const mine = asked.reduce((sum, w) => sum + of(w), 0);
+  return (past: string) => {
+    let shared = 0, theirs = 0;
+    for (const w of split(past)) {
+      theirs += of(w);
+      if (current.has(w)) shared += of(w);
+    }
+    return shared < 2 ? 0 : shared / Math.min(mine, theirs);
+  };
+}
+
+const profile = (cwd: string) => {
+  try {
+    return registerProject(cwd, WAIT_MS);
+  } catch {
+    return undefined;
+  }
+};
+
+// ---- recording ----
+function add(kind: Kind, project: string, stack: string, list: string[], slugs: string[], at: number) {
+  const d = store();
+  const { lastInsertRowid } = d.query("INSERT INTO events (kind, project, stack, words, skills, at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(kind, project, stack, list.join(" "), slugs.join("\n"), at);
+  d.query("DELETE FROM events WHERE id <= ?").run(Number(lastInsertRowid) - MAX_EVENTS);
+}
+
+export function recordRoute(asked: string[], project: Profile | undefined, offered: string[], via: "hook" | "tool", now = Date.now()) {
+  add(via === "tool" && !offered.length ? "gap" : "route", project?.slug ?? "", project?.stack.join(" ") ?? "", asked, offered, now);
+}
+
+/** A skill was opened: it takes the words of the last route in the same project (in any, without a project). */
+export function recordRead(slug: string, project: Profile | undefined, extra: string[] = [], now = Date.now()) {
+  const d = store();
+  d.transaction(() => {
+    const newest = (where: string, ...values: string[]) => d.query(
+      `SELECT * FROM events WHERE kind != 'read' AND at BETWEEN ?1 AND ?2 ${where} ORDER BY at DESC, id DESC LIMIT 1`,
+    ).get(now - LINK_MS, now, ...values) as Event | null;
+    const link = project ? newest("AND project = ?3", project.slug) : newest("");
+    // without a project of its own, the last route that names one says where the work is
+    const from = project ? undefined : link?.project ? link : newest("AND project != ''");
+    const where = project?.slug ?? from?.project ?? "";
+    const list = [...new Set([...split(link?.words ?? ""), ...extra])];
+    const earlier = d.query("SELECT id, words FROM events WHERE kind = 'read' AND skills = ? AND project = ? AND at BETWEEN ? AND ?")
+      .get(slug, where, now - LINK_MS, now) as { id: number; words: string } | null;
+    if (earlier && (earlier.words || !list.length)) return;
+    if (earlier) d.query("DELETE FROM events WHERE id = ?").run(earlier.id);
+    add("read", where, project?.stack.join(" ") ?? from?.stack ?? "", list, [slug], now);
+  }).immediate();
+}
+
+// ---- learning ----
+/** Per skill, what past use says for these words in this project: a strength from -1 to 1. */
+export function adjustments(asked: string[], project: Profile | undefined, now = Date.now()) {
+  const learned = new Map<string, Learned>();
+  if (!asked.length) return learned;
+  const alike = likeness(asked);
+  const d = store();
+  const events = (kind: "route" | "read") => d.query(
+    "SELECT project, stack, words, skills, at FROM events WHERE kind = ? AND words != '' AND skills != '' ORDER BY id DESC LIMIT ?",
+  ).all(kind, RECENT) as Event[];
+
+  const used = new Map<string, { uses: number; here: number; evidence: number }>();
+  for (const e of events("read")) {
+    const like = alike(e.words);
+    if (like < MIN_LIKE) continue;
+    // use outside any project says little about where we are now, even when that is no project either
+    const here = !!project && e.project === project.slug;
+    const scope = here ? 1 : split(e.stack).some((s) => project?.stack.includes(s)) ? OTHER_STACK : ELSEWHERE;
+    const u = used.get(e.skills) ?? { uses: 0, here: 0, evidence: 0 };
+    u.uses++;
+    if (here) u.here++;
+    u.evidence += like * scope * fade(now - e.at);
+    used.set(e.skills, u);
+  }
+  for (const [slug, u] of used) {
+    if (u.uses >= MIN_USES) learned.set(slug, { strength: u.evidence / (u.evidence + HALF_STRENGTH), here: u.here >= MIN_USES });
+  }
+
+  const taken = new Set((d.query("SELECT DISTINCT skills FROM events WHERE kind = 'read'").all() as Event[]).map((e) => e.skills));
+  const offers = new Map<string, { n: number; last: number }>();
+  for (const e of events("route")) {
+    const ignored = split(e.skills, "\n").filter((slug) => !taken.has(slug));
+    if (!ignored.length || alike(e.words) < MIN_LIKE) continue;
+    for (const slug of ignored) {
+      const o = offers.get(slug) ?? { n: 0, last: 0 };
+      offers.set(slug, { n: o.n + 1, last: Math.max(o.last, e.at) });
+    }
+  }
+  for (const [slug, o] of offers) if (o.n >= IGNORED_AFTER) learned.set(slug, { strength: -fade(now - o.last) });
+  return learned;
+}
+
+/** Runs a route with what was learned, and records that it happened. */
+export function learnedRoute<T>(
+  task: string, options: RouteOptions, project: Profile | undefined, via: "hook" | "tool",
+  run: (options: RouteOptions) => T, now = Date.now(),
+): T {
+  const asked = quietly(() => taskWords(task));
+  if (!asked) return run(options);
+  let offered: string[] = [];
+  const result = run({
+    ...options,
+    learned: quietly(() => adjustments(asked, project, now)),
+    onPick: (chosen) => (offered = chosen.map((s) => s.slug)),
+  });
+  quietly(() => recordRoute(asked, project, offered, via, now));
+  return result;
+}
+
+// ---- the local MCP server's side ----
+let client: { project: Profile | undefined; until: number } | undefined; // the folder a client named, for the reads that follow
+let own: Profile | undefined; // the server's working folder
+let searched = ""; // the last long-tail query: kept in memory only
+
+const currentProject = () => client && Date.now() < client.until ? client.project : (own ??= profile(process.cwd()));
+
+export function localRoute(task: string, { cwd, ...options }: RouteOptions & { cwd?: string }) {
+  searched = "";
+  client = undefined; // a route without a folder must not inherit the last one's project
+  if (cwd) {
+    const project = profile(cwd);
+    client = { project, until: Date.now() + LINK_MS };
+    options.stack ??= project?.stack;
+    options.boost ??= project?.preferredPacks;
+  }
+  const project = enabled() ? currentProject() : undefined;
+  const text = learnedRoute(task, options, project, "tool", (o) => routeText(task, o));
+  quietly(rebuildIfDue);
+  return text;
+}
+
+export function noteSearch(query: string) {
+  searched = query;
+}
+
+/** After read_skill succeeded: a skill's main file counts as a use. */
+export function noteRead(path: string) {
+  quietly(() => {
+    const skill = named(path);
+    if (!skill?.main) return;
+    // a long-tail skill was looked for by name: what was searched for is part of the topic
+    recordRead(skill.slug, currentProject(), skill.slug.startsWith("aas/") ? taskWords(searched) : []);
+    rebuildIfDue();
+  });
+}
+
+// ---- the index: derived from the events, for people to read ----
+type Count = { uses: number; score: number; last: number };
+
+function tally<K>(map: Map<K, Count>, key: K, e: Event, now: number) {
+  const c = map.get(key) ?? { uses: 0, score: 0, last: 0 };
+  map.set(key, { uses: c.uses + 1, score: c.score + fade(now - e.at), last: Math.max(c.last, e.at) });
+}
+const inner = <K, V>(map: Map<K, Map<string, V>>, key: K) => map.get(key) ?? map.set(key, new Map()).get(key)!;
+const ranked = <K>(map: Map<K, Count>) => [...map].sort((a, b) => b[1].score - a[1].score || String(a[0]).localeCompare(String(b[0])));
+
+function summary(now: number) {
+  const events = store().query("SELECT * FROM events ORDER BY id").all() as Event[];
+  const projects = new Map<string, Map<string, Count>>();
+  const topics = new Map<string, Map<string, Count>>();
+  const gaps = new Map<string, Map<string, Count>>(); // word -> the long-tail skills opened for it ("" for none)
+  const longtail = new Map<string, Count>();
+  const counts: Record<Kind, number> = { route: 0, gap: 0, read: 0 };
+  for (const e of events) {
+    counts[e.kind]++;
+    const aas = e.kind === "read" && e.skills.startsWith("aas/");
+    const about = split(e.words).filter((w) => weight(w) >= 2); // very common words are no topic
+    if (e.kind === "read") tally(inner(projects, e.project), e.skills, e, now);
+    if (aas) tally(longtail, e.skills, e, now);
+    for (const w of about) {
+      if (e.kind === "read") tally(inner(topics, w), e.skills, e, now);
+      if (e.kind === "gap" || aas) tally(inner(gaps, w), aas ? e.skills : "", e, now);
+    }
+  }
+  const date = (at: number) => new Date(at).toISOString().slice(0, 10);
+  return {
+    counts,
+    lastRead: events.findLast((e) => e.kind === "read")?.id ?? 0,
+    projects: Object.fromEntries([...projects].map(([slug, skills]) =>
+      [slug, ranked(skills).slice(0, 10).map(([skill, c]) => ({ skill, uses: c.uses, lastUsed: date(c.last) }))])),
+    topics: Object.fromEntries([...topics]
+      .map(([word, skills]) => ({ word, skill: ranked(skills)[0]![0], uses: ranked(skills)[0]![1].uses }))
+      .filter((t) => t.uses >= MIN_USES)
+      .sort((a, b) => b.uses - a.uses || a.word.localeCompare(b.word))
+      .slice(0, 100)
+      .map((t) => [t.word, { skill: t.skill, uses: t.uses }])),
+    gaps: [...gaps]
+      .map(([word, skills]) => ({
+        word,
+        count: [...skills.values()].reduce((sum, c) => sum + c.uses, 0),
+        skills: ranked(skills).map(([skill]) => skill).filter(Boolean).slice(0, 3),
+      }))
+      .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word))
+      .slice(0, 20),
+    longtail: ranked(longtail).slice(0, 20).map(([skill, c]) => ({ skill, uses: c.uses })),
+  };
+}
+
+function gapsText({ gaps, longtail }: ReturnType<typeof summary>) {
+  const command = (skill: string) => {
+    try {
+      return `bun run add skill "${named(skill)!.root.replaceAll("\\", "/")}"`;
+    } catch {
+      return "(no longer on disk)";
+    }
+  };
+  return [
+    "# Gaps: what the skill catalog did not cover",
+    "",
+    "Rebuilt from the usage log, so edits are lost. Words are stems. Nothing is added by itself.",
+    "",
+    "## Uncovered topics",
+    ...gaps.map((g) => `- ${g.word} (${g.count})${g.skills.length ? `: ${g.skills.join(", ")}` : ""}`),
+    "",
+    "## Long-tail skills opened",
+    ...longtail.map((l) => `- ${l.skill} (${l.uses}): ${command(l.skill)}`),
+    "",
+  ].join("\n");
+}
+
+const indexFile = () => join(dataDir(), "learned.json");
+
+export function rebuild(now = Date.now()) {
+  const all = summary(now);
+  const { lastRead, projects, topics } = all;
+  const index = { version: 1, builtAt: new Date(now).toISOString(), lastRead, projects, topics };
+  writeAtomic(indexFile(), JSON.stringify(index, null, 2) + "\n", WAIT_MS);
+  writeAtomic(join(dataDir(), "gaps.md"), gapsText(all), WAIT_MS);
+}
+
+/** After 10 new reads or a day. Only the MCP server calls this: a hook never waits for it. */
+export function rebuildIfDue(now = Date.now()) {
+  let prior: { builtAt?: string; lastRead?: number } = {};
+  try {
+    prior = JSON.parse(readFileSync(indexFile(), "utf8"));
+  } catch {
+    // none yet, or damaged: build it
+  }
+  if (now - Date.parse(prior.builtAt ?? "") < DAY_MS) {
+    const added = store().query("SELECT count(*) AS n FROM events WHERE kind = 'read' AND id > ?")
+      .get(prior.lastRead ?? 0) as { n: number };
+    if (added.n < NEW_READS) return false;
+  }
+  rebuild(now);
+  return true;
+}
+
+export function forget() {
+  db().run("DELETE FROM events");
+  for (const file of ["learned.json", "gaps.md"]) rmSync(join(dataDir(), file), { force: true });
+  return "Forgot what routing had learned. Memories and projects are untouched.";
+}
+
+export function statsText(cwd?: string, now = Date.now()) {
+  const project = cwd ? profile(cwd) : currentProject();
+  const s = summary(now);
+  const { route, gap, read } = s.counts;
+  const list = (title: string, items: string[]) => [`${title}:`, ...(items.length ? items.map((i) => `  ${i}`) : ["  none yet"])];
+  const top = project ? s.projects[project.slug] ?? [] : [];
+  return [
+    `Learning is ${enabled() ? "on" : "off (ASTRAL_LEARNING=off): nothing is recorded or applied"}.`,
+    `Events: ${route + gap + read} of at most ${MAX_EVENTS} (${route} routes, ${read} reads, ${gap} with no skill).`,
+    ...list(project ? `Top skills in ${project.slug}` : "Top skills (no project for this folder)",
+      top.map((t) => `${t.skill} (${t.uses} uses, last ${t.lastUsed})`)),
+    ...list("Learned topics", Object.entries(s.topics).slice(0, 15).map(([w, t]) => `${w} -> ${t.skill} (${t.uses})`)),
+    ...list("Uncovered topics", s.gaps.slice(0, 10).map((g) => `${g.word} (${g.count}) ${g.skills.join(", ")}`.trim())),
+    ...list("Long-tail skills opened", s.longtail.slice(0, 10).map((l) => `${l.skill} (${l.uses})`)),
+  ].join("\n");
+}

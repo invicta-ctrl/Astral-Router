@@ -50,11 +50,30 @@ Packages must be pinned to an exact version. Add a `description` in `packs.json`
 Apps on this PC also get `project_context`, `memory_save`, `memory_search` and `memory_delete`. Projects are listed
 automatically in `data/projects.json` and notes are kept in `data/memory.db`. Neither goes to git or the internet.
 
+## What routing learns
+
+On this PC only (stdio apps and the `route` hook, never over HTTP), Astral Router notes which skills were offered and
+which were then opened, so that later routes in the same project favour what was useful.
+
+- **Recorded** in `data/memory.db`: the time, the project's name and technologies, the slugs offered or opened, and the
+  task's words that the skill catalog already uses, as stems. Never the prompt or task text. A word that is also a
+  catalog word is kept whatever you meant by it. At most 20,000 events, oldest dropped first.
+- **Effect**: nothing until a skill was opened twice for similar words; after that it can move up among close
+  candidates, and from about three fresh uses take the second place. It never displaces a skill you name in full and
+  never shows explicit-only skills. Old use fades (half-life 45 days), and only the
+  newest 3,000 opens and 3,000 routes are weighed.
+- **To read**: `routing_stats`, `data/learned.json` (useful skills per project and per topic word) and `data/gaps.md`
+  (topics where nothing fitted, with the command to add each long-tail skill you opened). A topic whose words appear
+  in no skill at all is only counted, because its words are not kept.
+- **Off**: set `ASTRAL_LEARNING=off` for the app. **Reset**: `bun run add forget-learning` (memories are kept).
+
+A client that does not run in the project folder can name it with `cwd` in `route_task`.
+
 `plugin/` is an optional Claude Code plugin (Ponytail's bar and board, plus routing hints): see `plugin/README.md`.
 
 ## Updates
 
-Push to `main`. The running HTTP server hears of it (GitHub webhook, and a check at start), and `update.ps1` fetches the
+Push to `main`. With the permanent address, the running HTTP server hears of it (GitHub webhook, and a check at start), and `update.ps1` fetches the
 commit, runs the tests and starts it on a spare port. If that fails, the version before it keeps running. Whatever is on
 `main` runs on this PC, so the GitHub account is the lock. Apps using stdio pick up the new code when they restart.
 `autostart.ps1` starts the server and tunnel at sign-in.

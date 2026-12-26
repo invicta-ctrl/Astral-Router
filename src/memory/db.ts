@@ -1,4 +1,4 @@
-// The one SQLite file behind project memory. Several server and hook processes use it at once.
+// The one SQLite file behind project memory and routing's usage log. Several server and hook processes use it at once.
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -10,7 +10,7 @@ export function dataDir() {
 }
 
 // One entry per schema version: append here, never edit a released entry.
-const MIGRATIONS = [`
+export const MIGRATIONS = [`
   CREATE TABLE memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_slug TEXT NOT NULL DEFAULT '',
@@ -37,6 +37,19 @@ const MIGRATIONS = [`
   END;
   -- slug ownership lives here, so losing projects.json never hands one project's memories to another
   CREATE TABLE slugs (path TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE);
+`, `
+  -- routing's usage log (src/learn.ts). words: stemmed catalog words only, never the text of a task.
+  -- skills: the slugs offered (one per line), or the one that was read.
+  CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('route', 'gap', 'read')),
+    project TEXT NOT NULL,
+    stack TEXT NOT NULL,
+    words TEXT NOT NULL,
+    skills TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX events_at ON events (at);
 `];
 
 const open = new Map<string, Database>();
@@ -47,19 +60,31 @@ export function setBusyMs(ms: number) {
   busyMs = ms;
 }
 
-export function db() {
+/** wait: how long this connection waits for another process. Each wait has its own connection. */
+export function db(wait = busyMs) {
   const file = join(dataDir(), "memory.db");
-  const cached = open.get(file);
+  const key = `${wait} ${file}`;
+  const cached = open.get(key);
   if (cached) return cached;
   const d = new Database(file);
-  d.run(`PRAGMA busy_timeout = ${busyMs}`);
+  try {
+    prepare(d, wait);
+  } catch (error) {
+    d.close();
+    throw error;
+  }
+  open.set(key, d);
+  return d;
+}
+
+function prepare(d: Database, wait: number) {
+  d.run(`PRAGMA busy_timeout = ${wait}`);
   const version = () => (d.query("PRAGMA user_version").get() as { user_version: number }).user_version;
   if (version() > MIGRATIONS.length) {
-    d.close();
     throw new Error("memory.db was written by a newer version of Astral Router; update this copy.");
   }
   // Switching a new file to WAL can report "busy" without waiting, when processes start together.
-  for (const deadline = Date.now() + busyMs; ;) {
+  for (const deadline = Date.now() + wait; ;) {
     try {
       d.run("PRAGMA journal_mode = WAL");
       break;
@@ -74,8 +99,6 @@ export function db() {
       d.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
     }).immediate();
   }
-  open.set(file, d);
-  return d;
 }
 
 export function closeDb() {

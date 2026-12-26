@@ -17,6 +17,8 @@ async function route(prompt: string, cwd: string) {
   const text = prompt.trim();
   // short replies ("yes, do that") and slash commands need no routing
   if (text.length < 20 || text.split(/\s+/).length < 4 || text.startsWith("/")) return "";
+  // reports from subagents and background tasks arrive as prompts too, but nobody typed them
+  if (/<(task-notification|agent-message|cross-session-message|ci-monitor-event|side-sessions-event)\b|\[SYSTEM NOTIFICATION/.test(text)) return "";
   const { registerProject } = await import("./memory/projects");
   const { countRelevant } = await import("./memory/store");
   let project: ReturnType<typeof registerProject>;
@@ -29,7 +31,10 @@ async function route(prompt: string, cwd: string) {
   let slugs: string[] = [];
   try {
     const router = "./router"; // optional: not a literal, so type checking does not depend on it
-    const found = await (await import(router)).route(text, { limit: 2, stack: project?.stack, boost: project?.preferredPacks });
+    const { route: find } = await import(router);
+    const { learnedRoute } = await import("./learn");
+    const options = { limit: 2, stack: project?.stack, boost: project?.preferredPacks };
+    const found = learnedRoute(text, options, project, "hook", (o) => find(text, o));
     slugs = found.slice(0, 2).map((s: { slug: string }) => s.slug);
   } catch {
     // no router, no suggestion

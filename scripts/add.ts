@@ -2,6 +2,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { dirents, missing, skills, stack, warnings } from "../src/catalog";
+import { forget } from "../src/learn";
 import { loadPacks, PACKS_FILE, PACKS_ROOT } from "../src/packs";
 
 const USAGE = `usage: bun run add <what>
@@ -10,7 +11,8 @@ const USAGE = `usage: bun run add <what>
   pack <folder> [name]              add a skill stack folder that sits next to the others
   server <name> <command> [args...] add a child MCP server (packages pinned to a version)
   list                              packs, skill counts and servers
-  check                             validate everything`;
+  check                             validate everything
+  forget-learning                   clear what routing learned from use (not the memories)`;
 const NAME = /^[a-z0-9]([a-z0-9._-]*[a-z0-9_-])?$/i;
 
 function need(value: string | undefined, what: string) {
@@ -150,6 +152,7 @@ export function run([what, ...args]: string[], { file = PACKS_FILE, root = PACKS
   if (what === "server") return addServer(file, args);
   if (what === "list") return list(file);
   if (what === "check") return check(file, root);
+  if (what === "forget-learning") return forget();
   throw new Error(USAGE);
 }
 

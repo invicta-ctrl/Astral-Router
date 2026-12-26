@@ -11,6 +11,7 @@ import * as z from "zod";
 // First: it reads .env (HTTP only) before the catalog looks at the environment.
 import { servers } from "./src/packs";
 import { registerMemory } from "./src/memory/register";
+import { localRoute, noteRead, noteSearch, statsText } from "./src/learn";
 import { registerProxy } from "./src/proxy/register";
 import {
   aas, fsList, lookupRef, missing, readRef, readSkill, refresh, refs, searchLongtail, skills, sources, warnings,
@@ -32,12 +33,15 @@ export function createServer({ local }: { local: boolean }) {
   const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
   const names = z.array(z.string().min(1).max(50)).max(20).optional();
+  // Only local clients may name a folder, and only they are learned from.
+  const asked = z.object({ task: z.string().min(1).max(4000), limit: z.number().int().min(1).max(10).optional(), stack: names, boost: names });
   server.registerTool("route_task", {
     description: "Find the skills that fit a task. Returns the best one or two with the path to pass to read_skill, and " +
-      "the names of overlapping alternatives. stack: technologies in use. boost: packs to favour.",
-    inputSchema: z.object({ task: z.string().min(1).max(4000), limit: z.number().int().min(1).max(10).optional(), stack: names, boost: names }),
+      "the names of overlapping alternatives. stack: technologies in use. boost: packs to favour." +
+      (local ? " cwd: the project folder, so its stack and what was useful there count." : ""),
+    inputSchema: local ? asked.extend({ cwd: z.string().min(1).max(1000).optional() }) : asked,
     annotations,
-  }, async ({ task, ...options }) => reply(routeText(task, options)));
+  }, async ({ task, ...options }) => reply(local ? localRoute(task, options) : routeText(task, options)));
 
   server.registerTool("fs_list", {
     description: "Browse the catalog: no path for sources and main skills; a source (all its skills), 'principles', a skill, or a folder in a skill.",
@@ -53,7 +57,11 @@ export function createServer({ local }: { local: boolean }) {
       endLine: z.number().int().min(1).optional(),
     }),
     annotations,
-  }, async ({ path, startLine, endLine }) => reply(readSkill(path, startLine, endLine)));
+  }, async ({ path, startLine, endLine }) => {
+    const text = readSkill(path, startLine, endLine);
+    if (local) noteRead(path);
+    return reply(text);
+  });
 
   server.registerTool("lookup_ref", {
     description: "Search free programming books, courses, cheatsheets, tutorials and playgrounds. All words must match a line or its headings.",
@@ -65,7 +73,10 @@ export function createServer({ local }: { local: boolean }) {
     description: "Search the long-tail AAS catalog. Only when route_task has no direct match for a niche framework, tool or domain. Open a result with read_skill aas/<id>.",
     inputSchema: z.object({ query: z.string().min(1).max(200), limit: z.number().int().min(1).max(15).default(5) }),
     annotations,
-  }, async ({ query, limit }) => reply(searchLongtail(query, limit)));
+  }, async ({ query, limit }) => {
+    if (local) noteSearch(query);
+    return reply(searchLongtail(query, limit));
+  });
 
   const markdown = "text/markdown";
   server.registerResource(
@@ -99,6 +110,11 @@ export function createServer({ local }: { local: boolean }) {
   if (local) {
     registerMemory(server);
     registerProxy(server, servers);
+    server.registerTool("routing_stats", {
+      description: "What skill routing has learned on this PC: top skills for the project, learned and uncovered topics, event counts.",
+      inputSchema: z.object({ cwd: z.string().min(1).max(1000).optional() }),
+      annotations,
+    }, async ({ cwd }) => reply(statsText(cwd)));
   }
   // ====================================================================================
   return server;
