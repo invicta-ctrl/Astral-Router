@@ -9,4 +9,5 @@
 !/oauth.ts
 !/oauth.test.ts
 !/start-remote.ps1
+!/autostart.ps1
 !/cloudflared-quick.yml

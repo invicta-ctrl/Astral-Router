@@ -52,7 +52,7 @@ const PAGE_HEADERS = {
 function page(body: string, status = 200) {
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-      `<title>stack-mcp sign-in</title><style>${STYLE}</style></head><body><main>${body}</main></body></html>`,
+      `<title>Astral Router sign-in</title><style>${STYLE}</style></head><body><main>${body}</main></body></html>`,
     { status, headers: PAGE_HEADERS },
   );
 }
@@ -231,7 +231,7 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
       .join("");
     const form = (fields: string) => `<form method="post" action="/authorize">${hidden}${fields}</form>`;
     const view = (content: string, status = 200) => page(
-      `<h1>Connect to stack-mcp</h1>` +
+      `<h1>Connect to Astral Router</h1>` +
         `<p><strong>${escapeHtml(client.name || "An unnamed application")}</strong> asks for access. ` +
         `It will return to <strong>${escapeHtml(new URL(redirectUri).host)}</strong>.</p>` +
         content,
@@ -363,6 +363,7 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
       if (path === RESOURCE_METADATA) url.pathname = `${RESOURCE_METADATA}/mcp`;
       return oauthMetadataResponse(new Request(url, request), {
         resourceServerUrl: new URL(`${origin}/mcp`),
+        resourceName: "Astral Router",
         oauthMetadata: {
           issuer: origin,
           authorization_endpoint: `${origin}/authorize`,

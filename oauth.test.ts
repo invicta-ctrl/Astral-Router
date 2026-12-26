@@ -65,7 +65,7 @@ test("discovery documents", async () => {
     token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
   });
   for (const path of ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"]) {
-    expect(await body(call(path))).toEqual({ resource: RESOURCE, authorization_servers: [ORIGIN] });
+    expect(await body(call(path))).toEqual({ resource: RESOURCE, authorization_servers: [ORIGIN], resource_name: "Astral Router" });
   }
   for (const host of ["127.0.0.1:8787", "localhost:8787"]) {
     expect((await body(call("/.well-known/oauth-authorization-server", {}, host))).issuer).toBe(`http://${host}`);
@@ -132,6 +132,8 @@ test("/authorize never redirects for a bad client or redirect URI, and escapes t
   expect(html).not.toContain("<script");
   expect(html).toContain("&#60;script&#62;alert(1)&#60;/script&#62;");
   expect(html).toContain("claude.ai");
+  expect(html).toContain("<title>Astral Router sign-in</title>");
+  expect(html).toContain("<h1>Connect to Astral Router</h1>");
   expect(html).not.toContain(TOKEN);
   const style = /<style>(.*)<\/style>/.exec(html)![1]!;
   expect(csp).toContain(`'sha256-${createHash("sha256").update(style).digest("base64")}'`);

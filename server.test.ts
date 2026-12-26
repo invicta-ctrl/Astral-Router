@@ -77,3 +77,7 @@ test("AAS long tail: searchable and readable, never routed or listed", async () 
   expect(listed.resources.length).toBe(skills.size);
   expect(listed.resources.some((r: { uri: string }) => r.uri.startsWith("skill://aas/"))).toBe(false);
 });
+
+test("people see Astral Router, clients still see stack-mcp", () => {
+  expect((createServer().server as any)._serverInfo).toMatchObject({ name: "stack-mcp", title: "Astral Router" });
+});

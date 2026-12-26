@@ -1,4 +1,5 @@
-# Starts stack-mcp over HTTP on 127.0.0.1 and, with -Tunnel, publishes it through a cloudflared quick tunnel.
+# Starts stack-mcp over HTTP on 127.0.0.1 and, with -Tunnel, publishes it through a cloudflared tunnel:
+# the named one in cloudflared-named.yml if that file is here, else a quick tunnel.
 # Works in Windows PowerShell 5.1. The token is never read or printed here: server.ts loads it from .env.
 param([switch]$Tunnel)
 $ErrorActionPreference = 'Stop'
@@ -7,20 +8,30 @@ $envFile = Join-Path $PSScriptRoot '.env'
 if (-not (Test-Path -LiteralPath $envFile)) { throw "No .env in $PSScriptRoot (it must define STACK_MCP_TOKEN)." }
 
 # Same precedence as the server: a real environment variable wins over .env.
-$port = $env:STACK_MCP_PORT
-if (-not $port) {
-    foreach ($line in Get-Content -LiteralPath $envFile) {
-        if ($line -match '^\s*STACK_MCP_PORT\s*=\s*(\d+)\s*$') { $port = $Matches[1] }
+function Get-Setting($name, $pattern = '\S+') {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if (-not $value) {
+        foreach ($line in Get-Content -LiteralPath $envFile) {
+            if ($line -match "^\s*$name\s*=\s*($pattern)\s*$") { $value = $Matches[1] }
+        }
     }
+    $value
 }
+
+$port = Get-Setting 'STACK_MCP_PORT' '\d+'
 if (-not $port) { $port = 8787 }
 $port = [int]$port
 
-$github = $env:STACK_MCP_GITHUB_CLIENT_ID
-if (-not $github) {
-    foreach ($line in Get-Content -LiteralPath $envFile) {
-        if ($line -match '^\s*STACK_MCP_GITHUB_CLIENT_ID\s*=\s*(\S+)\s*$') { $github = $Matches[1] }
-    }
+$github = Get-Setting 'STACK_MCP_GITHUB_CLIENT_ID'
+
+# A named tunnel (permanent address) is used when its settings file is next to this script.
+$named = Join-Path $PSScriptRoot 'cloudflared-named.yml'
+$publicHost = $null
+if (Test-Path -LiteralPath $named) {
+    $publicHost = Get-Setting 'STACK_MCP_PUBLIC_HOST'
+    if (-not $publicHost) { throw "$named exists but STACK_MCP_PUBLIC_HOST is not set. Set it in $envFile to the tunnel's host name, or sign-in answers 404 there." }
+    # The health check below covers $port only, so the tunnel must lead there.
+    if ((Get-Content -LiteralPath $named -Raw) -notmatch "service:\s*http://127\.0\.0\.1:$port\b") { throw "$named must send its hostname to http://127.0.0.1:$port." }
 }
 
 $client = New-Object System.Net.Sockets.TcpClient
@@ -31,7 +42,7 @@ if ($busy) { throw "Port $port already answers. Not starting and not tunnelling:
 $bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Source
 $server = $null
 try {
-    $server = Start-Process -FilePath $bun -ArgumentList 'run', 'server.ts', '--http' -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru
+    $server = Start-Process -FilePath $bun -ArgumentList 'run', "`"$PSScriptRoot\server.ts`"", '--http' -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru
     $null = $server.Handle
 
     # Safety: never open a tunnel unless it is stack-mcp that answers on this port.
@@ -46,13 +57,23 @@ try {
     }
     if (-not $healthy -or $server.HasExited) { throw "stack-mcp did not answer on http://127.0.0.1:$port/health within 15 seconds." }
 
-    $config = Join-Path $PSScriptRoot 'cloudflared-quick.yml'
+    if ($publicHost) {
+        $address = $publicHost
+        $tunnelArgs = 'tunnel', '--config', $named, 'run'
+        $command = "cloudflared tunnel --config `"$named`" run"
+    } else {
+        $address = '<tunnel-host>'
+        $config = Join-Path $PSScriptRoot 'cloudflared-quick.yml'
+        $tunnelArgs = 'tunnel', '--config', $config, '--url', "http://127.0.0.1:$port"
+        $command = "cloudflared tunnel --config `"$config`" --url http://127.0.0.1:$port"
+    }
     $tokenAt = "STACK_MCP_TOKEN in $envFile"
     if ($env:STACK_MCP_TOKEN) { $tokenAt = 'the STACK_MCP_TOKEN environment variable of this shell' }
     Write-Host ""
     Write-Host "stack-mcp is running on http://127.0.0.1:$port/mcp"
-    Write-Host "Tunnel command:  cloudflared tunnel --config `"$config`" --url http://127.0.0.1:$port"
-    Write-Host "Gemini web app or claude.ai (OAuth): add a connector with the URL https://<tunnel-host>/mcp"
+    if ($publicHost) { Write-Host "Permanent address: https://$publicHost/mcp" }
+    Write-Host "Tunnel command:  $command"
+    Write-Host "Gemini web app or claude.ai (OAuth): add a connector with the URL https://$address/mcp"
     if ($github) {
         Write-Host "  When the sign-in page opens, check that its address is your tunnel host."
         Write-Host "  The page asks for GitHub approval: enter the code it shows at https://github.com/login/device"
@@ -61,12 +82,12 @@ try {
         Write-Host "  $tokenAt"
     }
     Write-Host "Clients that accept a header: same URL, Authorization: Bearer <token>   (the token is $tokenAt)"
-    Write-Host "A quick tunnel gets a new address on every start, so add the connector again each time."
+    if (-not $publicHost) { Write-Host "A quick tunnel gets a new address on every start, so add the connector again each time." }
     Write-Host ""
 
     if ($Tunnel) {
         if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) { throw 'cloudflared is not installed.' }
-        & cloudflared tunnel --config $config --url "http://127.0.0.1:$port"
+        & cloudflared @tunnelArgs
     } else {
         Write-Host "Press Ctrl+C to stop."
         while (-not $server.HasExited) { Start-Sleep -Seconds 1 }

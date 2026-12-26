@@ -449,7 +449,7 @@ export function lookupRef(query: string, maxHits = 10) {
 
 // ---- MCP server ----
 export function createServer() {
-  const server = new McpServer({ name: "stack-mcp", version: "1.0.0" });
+  const server = new McpServer({ name: "stack-mcp", title: "Astral Router", version: "1.0.0" });
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
@@ -563,6 +563,7 @@ async function serveHttp() {
       hostname: "127.0.0.1",
       port,
       maxRequestBodySize,
+      idleTimeout: 60, // must exceed the 15 s heartbeat of open MCP streams; the default of 10 cuts them off
       development: false,
       fetch(request) {
         const { pathname } = new URL(request.url);
