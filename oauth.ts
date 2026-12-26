@@ -238,7 +238,7 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
       status,
     );
     const consent = (alert: string, status: number, fields: string) => view(
-      `<p>Approve only if you started this connection yourself just now</p>` +
+      `<p>Approve only if you started this connection yourself just now.</p>` +
         (alert && `<p role="alert">${alert}</p>`) + form(fields),
       status,
     );

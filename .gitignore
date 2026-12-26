@@ -8,6 +8,11 @@
 !/server.test.ts
 !/oauth.ts
 !/webhook.ts
+!/packs.json
+!/README.md
+!/src/
+!/scripts/
+!/plugin/
 !/webhook.test.ts
 !/oauth.test.ts
 !/start-remote.ps1
