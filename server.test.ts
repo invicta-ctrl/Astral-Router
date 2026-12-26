@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { aas, createServer, fsList, lookupRef, readSkill, refs, route, searchLongtail, skills } from "./server";
 
 const body = (result: string) => result.slice(result.indexOf("\n") + 1);
-const slugs = (task: string) => route(task, 10).map((s) => s.slug);
+const slugs = (task: string) => route(task, { limit: 10 }).map((s) => s.slug);
 
 test("catalog: unique slugs, roots exist, only the two known gaps", async () => {
   const { missing } = await import("./server");
@@ -22,7 +22,7 @@ test("routing", () => {
   expect(slugs("review this diff")).not.toContain("caveman-review");
   expect(slugs("caveman mode please")).toContain("caveman");
   expect(route("zzzz qqqq")).toEqual([]);
-  for (const s of route("free programming books and cheatsheets", 10)) expect(s.slug in Object.fromEntries(refs)).toBe(false);
+  for (const s of route("free programming books and cheatsheets", { limit: 10 })) expect(s.slug in Object.fromEntries(refs)).toBe(false);
 });
 
 test("traversal and .env are rejected", () => {
@@ -71,13 +71,13 @@ test("AAS long tail: searchable and readable, never routed or listed", async () 
   expect(() => readSkill("aas/evil")).toThrow("Refused");
   aas.delete("evil");
   for (const task of ["blender animation", "debug flaky worker", "2d games"]) {
-    for (const s of route(task, 10)) expect(s.source).not.toBe("aas");
+    for (const s of route(task, { limit: 10 })) expect(s.source).not.toBe("aas");
   }
-  const listed = await (createServer() as any)._registeredResourceTemplates.skill.resourceTemplate.listCallback();
+  const listed = await (createServer({ local: false }) as any)._registeredResourceTemplates.skill.resourceTemplate.listCallback();
   expect(listed.resources.length).toBe(skills.size);
   expect(listed.resources.some((r: { uri: string }) => r.uri.startsWith("skill://aas/"))).toBe(false);
 });
 
 test("people see Astral Router, clients still see stack-mcp", () => {
-  expect((createServer().server as any)._serverInfo).toMatchObject({ name: "stack-mcp", title: "Astral Router" });
+  expect((createServer({ local: false }).server as any)._serverInfo).toMatchObject({ name: "stack-mcp", title: "Astral Router" });
 });

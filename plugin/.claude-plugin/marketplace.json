@@ -1,0 +1,14 @@
+{
+  "name": "astral-router",
+  "description": "Local marketplace for the Astral Router plugin.",
+  "owner": {
+    "name": "Astral Router"
+  },
+  "plugins": [
+    {
+      "name": "astral-router",
+      "source": "./",
+      "description": "Astral Router's session and prompt hooks, plus Ponytail's band, board and mode hooks."
+    }
+  ]
+}

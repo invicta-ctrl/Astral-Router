@@ -9,6 +9,7 @@
 !/oauth.ts
 !/webhook.ts
 !/packs.json
+!/tool-manifest.json
 !/README.md
 !/src/
 !/scripts/

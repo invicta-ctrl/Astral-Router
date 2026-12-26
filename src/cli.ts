@@ -1,0 +1,69 @@
+// Editor hooks: session-start, context <cwd>, route. A hook must never fail, so every path exits 0.
+// Modules are imported lazily so that a broken one is caught here too.
+export {};
+
+/** The hook's JSON from stdin; {} when there is none or it is not an object. */
+async function hookInput(): Promise<{ cwd?: unknown; prompt?: unknown }> {
+  if (process.stdin.isTTY) return {};
+  try {
+    const text = await Promise.race([Bun.stdin.text(), Bun.sleep(2000).then(() => "")]);
+    return JSON.parse(text.replace(/^\uFEFF/, "")) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+async function route(prompt: string, cwd: string) {
+  const text = prompt.trim();
+  // short replies ("yes, do that") and slash commands need no routing
+  if (text.length < 20 || text.split(/\s+/).length < 4 || text.startsWith("/")) return "";
+  const { registerProject } = await import("./memory/projects");
+  const { countRelevant } = await import("./memory/store");
+  let project: ReturnType<typeof registerProject>;
+  try {
+    project = registerProject(cwd);
+  } catch (error) {
+    console.error(`astral: ${(error as Error).message}`); // skills and global notes still apply
+  }
+  const count = countRelevant(text, project?.slug);
+  let slugs: string[] = [];
+  try {
+    const router = "./router"; // optional: not a literal, so type checking does not depend on it
+    const found = await (await import(router)).route(text, { limit: 2, stack: project?.stack, boost: project?.preferredPacks });
+    slugs = found.slice(0, 2).map((s: { slug: string }) => s.slug);
+  } catch {
+    // no router, no suggestion
+  }
+  const parts = [
+    slugs.length && `skills that fit: ${slugs.join(", ")} (read_skill)`,
+    count && `${count > 20 ? "20+" : count} relevant stored note${count === 1 ? "" : "s"} (memory_search)`,
+  ].filter(Boolean);
+  return parts.length ? `Astral Router: ${parts.join("; ")}.`.slice(0, 300) : "";
+}
+
+async function run() {
+  const [command, argument] = process.argv.slice(2);
+  (await import("./memory/db")).setBusyMs(500);
+  if (command === "context") {
+    const { context } = await import("./memory/store");
+    return context(argument || process.cwd());
+  }
+  if (command !== "session-start" && command !== "route") {
+    console.error("usage: cli.ts session-start | context <cwd> | route");
+    return "";
+  }
+  const input = await hookInput();
+  const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
+  if (command === "route") return typeof input.prompt === "string" ? route(input.prompt, cwd) : "";
+  const { context } = await import("./memory/store");
+  return context(cwd);
+}
+
+let output = "";
+try {
+  output = await run();
+} catch (error) {
+  console.error(`astral: ${error instanceof Error ? error.message : error}`);
+}
+// exit explicitly: an unfinished stdin read or an imported module must not keep the hook waiting
+process.stdout.write(output ? output + "\n" : "", () => process.exit(0));

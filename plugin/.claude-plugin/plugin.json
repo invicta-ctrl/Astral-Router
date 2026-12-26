@@ -1,0 +1,37 @@
+{
+  "name": "astral-router",
+  "version": "0.1.0+ponytail.5.4.0",
+  "description": "Astral Router's session and prompt hooks, plus Ponytail's band, board and mode hooks.",
+  "author": {
+    "name": "Astral Router"
+  },
+  "license": "MIT",
+  "types": "./ponytail/hooks/band/types.d.ts",
+  "skills": "./ponytail/skills/",
+  "userConfig": {
+    "ledger": {
+      "type": "boolean",
+      "title": "Task board",
+      "description": "After each turn, update ~/.config/ponytail/band/<project>.csv for sessions that have used tokens or incurred a cost.",
+      "default": true
+    },
+    "webhookUrl": {
+      "type": "string",
+      "title": "Webhook URL",
+      "description": "Optional: an https address that gets this task's row as JSON after every turn (a team board, n8n, a sheet script). Empty: nothing leaves this machine.",
+      "default": ""
+    },
+    "webhookToken": {
+      "type": "string",
+      "title": "Webhook token",
+      "sensitive": true,
+      "description": "Optional: sent to the webhook as a Bearer token. Kept in the system keychain, never in a settings file or a repo."
+    },
+    "sendNames": {
+      "type": "boolean",
+      "title": "Send task names",
+      "default": false,
+      "description": "Tasks appear without names on the webhook board by default. Turn this on to send the Claude Code sidebar title or the first line of the first prompt."
+    }
+  }
+}

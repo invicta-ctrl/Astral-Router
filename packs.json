@@ -1,0 +1,99 @@
+{
+  "packs": [
+    {
+      "name": "gstack",
+      "folder": "garrytan-gstack",
+      "roots": ["."],
+      "preferred": ["office-hours", "plan-ceo-review", "plan-design-review", "autoplan", "browse", "qa", "design-review", "review", "build-check", "gstack-ship", "land-and-deploy", "careful", "guard", "canary"],
+      "alias": {
+        "gstack-ship": "ship"
+      },
+      "exclude": ["gstack-upgrade"]
+    },
+    {
+      "name": "mstack",
+      "folder": "mattpocock-skills",
+      "roots": ["skills/engineering", "skills/productivity"],
+      "preferred": ["grill-me", "grilling", "to-spec", "to-tickets", "wayfinder", "domain-modeling", "codebase-design", "improve-codebase-architecture", "handoff", "retro", "teach", "wait-what", "writing-for-agents", "to-questionnaire", "research"],
+      "exclude": ["setup-matt-pocock-skills"]
+    },
+    {
+      "name": "pstack",
+      "folder": "cursor plugins",
+      "roots": ["skills"],
+      "preferred": ["poteto-mode", "blast-radius", "statechart", "create-verification-skill", "maintain-verification-skill", "create-formal-verification-skill", "no-comments", "no-prose", "show-me-your-work", "arena", "reframe", "sharpen"],
+      "groups": {
+        "principle-": "principles/"
+      },
+      "exclude": ["setup-pstack"]
+    },
+    {
+      "name": "superpowers",
+      "folder": "obra-superpowers",
+      "roots": ["skills"],
+      "preferred": ["brainstorming", "subagent-driven-development", "dispatching-parallel-agents", "using-git-worktrees", "systematic-debugging", "test-driven-development", "verification-before-completion"]
+    },
+    {
+      "name": "ecc",
+      "folder": "affaan-m-ECC",
+      "roots": ["skills"],
+      "preferred": ["api-design", "backend-patterns", "security-review", "bun-runtime", "dmux-workflows", "mcp-dependency-review", "change-impact"],
+      "exclude": ["configure-ecc"]
+    },
+    {
+      "name": "addyosmani",
+      "folder": "addyosmani-agent-skills",
+      "roots": ["skills"],
+      "preferred": ["accessibility-engineering", "performance-optimization", "observability-and-instrumentation", "deprecation-and-migration"]
+    },
+    {
+      "name": "anthropics",
+      "folder": "anthropics-skills",
+      "roots": ["skills"],
+      "preferred": ["docx", "pdf", "pptx", "claude-api", "mcp-builder", "skill-creator", "doc-coauthoring"]
+    },
+    {
+      "name": "ui-ux-pro-max",
+      "folder": "nextlevelbuilder-ui-ux-pro-max",
+      "roots": [".claude/skills"],
+      "preferred": ["ui-ux-pro-max", "design-system", "ui-styling", "brand", "slides"]
+    },
+    {
+      "name": "taste-skill",
+      "folder": "Leonxlnx-taste-skill",
+      "roots": ["skills"],
+      "preferred": ["taste-skill", "taste-copywriting"]
+    },
+    {
+      "name": "ponytail",
+      "folder": "DietrichGebert-ponytail",
+      "roots": ["skills"],
+      "preferred": ["ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain", "ponytail-review", "ponytail-task-to-pr"]
+    },
+    {
+      "name": "caveman",
+      "folder": "JuliusBrussee-caveman",
+      "roots": ["skills"],
+      "preferred": ["cavecrew", "caveman", "caveman-commit", "caveman-compress", "caveman-discover", "caveman-evidence-review", "caveman-explore", "caveman-help", "caveman-learn", "caveman-manage", "caveman-optimize", "caveman-review", "caveman-setup", "caveman-stats", "investigate-first", "lean-build", "megacave", "migration", "safe-refactor", "surgical-patch", "ultracave", "verify-and-stop"],
+      "files": ["agents/cavecrew-*.md"],
+      "explicitOnly": ["caveman", "ultracave", "megacave", "caveman-review"]
+    }
+  ],
+  "servers": {
+    "chrome-devtools": {
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@1.17.0", "--headless", "--isolated", "--no-usage-statistics", "--no-performance-crux"],
+      "description": "Debug web pages in Chrome: console, network, performance, DOM snapshots (headless, temporary profile)"
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@0.0.88", "--headless", "--isolated"],
+      "description": "Drive a browser: navigate, click, type, snapshot, screenshot (headless, temporary profile)"
+    },
+    "shadcn": {
+      "command": "npx",
+      "args": ["-y", "shadcn@4.24.1", "mcp"],
+      "description": "Search and view shadcn/ui registry components and their add commands"
+    }
+  }
+}
