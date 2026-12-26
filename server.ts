@@ -1,6 +1,6 @@
 // stack-mcp: read-only catalog of agent skills over stdio, or bearer/OAuth-authenticated HTTP with --http.
 // stdout belongs to the protocol: log with console.error only.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import {
@@ -9,6 +9,7 @@ import {
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 import { createOAuth } from "./oauth";
+import { webhook } from "./webhook";
 
 const HERE = import.meta.dir;
 const HTTP = import.meta.main && process.argv.includes("--http");
@@ -532,6 +533,7 @@ async function serveHttp() {
   }
   const github = clientId ? { clientId, userId: Number(userId) } : undefined;
   const oauth = createOAuth({ token, port, publicHost: process.env.STACK_MCP_PUBLIC_HOST, github });
+  const hookSecret = process.env.STACK_MCP_WEBHOOK_SECRET ?? "";
   const maxRequestBodySize = 1024 * 1024;
   const fail = (reason: string) => {
     console.error(`stack-mcp: cannot listen on 127.0.0.1:${port}: ${reason}`);
@@ -569,6 +571,9 @@ async function serveHttp() {
         const { pathname } = new URL(request.url);
         if (pathname === "/health") return Response.json({ status: "ok", name: "stack-mcp" });
         if (pathname === "/mcp") return mcp(request);
+        if (pathname === "/github-webhook" && hookSecret.length >= 32) {
+          return webhook(request, hookSecret, () => writeFileSync(join(HERE, "update.request"), ""));
+        }
         return oauth.handle(request) ?? new Response("Not found", { status: 404 });
       },
       error: () => new Response("Internal error", { status: 500 }),

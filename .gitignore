@@ -7,7 +7,10 @@
 !/server.ts
 !/server.test.ts
 !/oauth.ts
+!/webhook.ts
+!/webhook.test.ts
 !/oauth.test.ts
 !/start-remote.ps1
 !/autostart.ps1
+!/update.ps1
 !/cloudflared-quick.yml

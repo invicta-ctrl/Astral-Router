@@ -8,7 +8,8 @@ $name = 'Astral Router'
 if ($Stop -or $Remove) {
     # Ending the task would kill only the launcher and leave these two running. Matching --http spares the
     # copies of server.ts that desktop apps run over stdio.
-    foreach ($ours in @('cloudflared.exe', "*$PSScriptRoot\cloudflared-*.yml*"), @('bun.exe', "*$PSScriptRoot\server.ts*--http*")) {
+    # The launcher goes first, or it would restart them.
+    foreach ($ours in @('powershell.exe', "*-File*$PSScriptRoot\start-remote.ps1*-Tunnel*"), @('cloudflared.exe', "*$PSScriptRoot\cloudflared-*.yml*"), @('bun.exe', "*$PSScriptRoot\server.ts*--http*")) {
         Get-CimInstance Win32_Process -Filter "Name='$($ours[0])'" | Where-Object { $_.CommandLine -like $ours[1] } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     }

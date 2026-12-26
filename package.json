@@ -5,7 +5,7 @@
   "scripts": {
     "start": "bun run server.ts",
     "start:http": "bun run server.ts --http",
-    "test": "bun test ./server.test.ts ./oauth.test.ts"
+    "test": "bun test ./server.test.ts ./oauth.test.ts ./webhook.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",

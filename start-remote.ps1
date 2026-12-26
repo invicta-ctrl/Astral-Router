@@ -40,7 +40,8 @@ try { $client.Connect('127.0.0.1', $port) } catch { $busy = $false } finally { $
 if ($busy) { throw "Port $port already answers. Not starting and not tunnelling: stop that program or set STACK_MCP_PORT." }
 
 $bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Source
-$server = $null
+$server = $cloudflared = $null
+$updated = $crashed = $false
 try {
     $server = Start-Process -FilePath $bun -ArgumentList 'run', "`"$PSScriptRoot\server.ts`"", '--http' -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru
     $null = $server.Handle
@@ -59,12 +60,12 @@ try {
 
     if ($publicHost) {
         $address = $publicHost
-        $tunnelArgs = 'tunnel', '--config', $named, 'run'
+        $tunnelArgs = 'tunnel', '--config', "`"$named`"", 'run'
         $command = "cloudflared tunnel --config `"$named`" run"
     } else {
         $address = '<tunnel-host>'
         $config = Join-Path $PSScriptRoot 'cloudflared-quick.yml'
-        $tunnelArgs = 'tunnel', '--config', $config, '--url', "http://127.0.0.1:$port"
+        $tunnelArgs = 'tunnel', '--config', "`"$config`"", '--url', "http://127.0.0.1:$port"
         $command = "cloudflared tunnel --config `"$config`" --url http://127.0.0.1:$port"
     }
     $tokenAt = "STACK_MCP_TOKEN in $envFile"
@@ -87,12 +88,34 @@ try {
 
     if ($Tunnel) {
         if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) { throw 'cloudflared is not installed.' }
-        & cloudflared @tunnelArgs
+        $cloudflared = Start-Process -FilePath (Get-Command cloudflared -CommandType Application | Select-Object -First 1).Source `
+            -ArgumentList $tunnelArgs -NoNewWindow -PassThru
+        $null = $cloudflared.Handle
+        $running = & git -C $PSScriptRoot rev-parse HEAD
+        $request = Join-Path $PSScriptRoot 'update.request' # written by the server when GitHub reports a push
+        $check = $true # once at start, for pushes made while this was offline
+        while (-not $cloudflared.HasExited -and -not $server.HasExited -and -not $updated) {
+            Start-Sleep -Seconds 1
+            # Only with a permanent address: a restart would give a quick tunnel a new one.
+            if ($publicHost -and ($check -or (Test-Path -LiteralPath $request))) {
+                $check = $false
+                Remove-Item -LiteralPath $request -ErrorAction SilentlyContinue
+                try { $updated = [bool](& (Join-Path $PSScriptRoot 'update.ps1') -Running $running | Select-Object -Last 1) }
+                catch { Write-Host "Update check failed: $_" }
+            }
+        }
+        $crashed = $server.HasExited
     } else {
         Write-Host "Press Ctrl+C to stop."
         while (-not $server.HasExited) { Start-Sleep -Seconds 1 }
     }
 } finally {
-    # Only the process started above (and anything it spawned).
-    if ($server -and -not $server.HasExited) { & taskkill.exe /PID $server.Id /T /F | Out-Null }
+    # Only the processes started above (and anything they spawned).
+    foreach ($started in $cloudflared, $server) {
+        if ($started -and -not $started.HasExited) { & taskkill.exe /PID $started.Id /T /F | Out-Null; $null = $started.WaitForExit(5000) }
+    }
 }
+
+# GitHub had a new version (run it, including a new version of this script), or the server stopped by itself.
+if ($crashed) { Start-Sleep -Seconds 10 }
+if ($updated -or $crashed) { & $PSCommandPath -Tunnel }

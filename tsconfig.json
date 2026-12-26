@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["server.ts", "oauth.ts"]
+  "include": ["server.ts", "oauth.ts", "webhook.ts"]
 }
