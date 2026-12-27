@@ -20,7 +20,7 @@ const INHERIT = [
   "HOMEDRIVE", "HOMEPATH", "HOME", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
   "ProgramW6432", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
 ];
-const SECRET = /^STACK_MCP_|TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i;
+const SECRET = /^ASTRAL_ROUTER_|TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i;
 
 export function childEnv(extra: Record<string, string> = {}) {
   const env: Record<string, string> = {};

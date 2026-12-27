@@ -1,4 +1,4 @@
-// stack-mcp: read-only catalog of agent skills over stdio, or bearer/OAuth-authenticated HTTP with --http.
+// astral-router: read-only catalog of agent skills over stdio, or bearer/OAuth-authenticated HTTP with --http.
 // stdout belongs to the protocol: log with console.error only.
 import { writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -28,7 +28,7 @@ const HTTP = import.meta.main && process.argv.includes("--http");
 
 // ---- MCP server ----
 export function createServer({ local }: { local: boolean }) {
-  const server = new McpServer({ name: "stack-mcp", title: "Astral Router", version: "1.0.0" });
+  const server = new McpServer({ name: "astral-router", title: "Astral Router", version: "1.0.0" });
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
@@ -122,25 +122,25 @@ export function createServer({ local }: { local: boolean }) {
 
 // ---- transports ----
 async function serveHttp() {
-  const token = process.env.STACK_MCP_TOKEN ?? "";
+  const token = process.env.ASTRAL_ROUTER_TOKEN ?? "";
   if (token.length < 32) {
-    console.error("stack-mcp: STACK_MCP_TOKEN is missing or shorter than 32 characters; not starting HTTP.");
+    console.error("astral-router: ASTRAL_ROUTER_TOKEN is missing or shorter than 32 characters; not starting HTTP.");
     process.exit(1);
   }
-  const port = Number(process.env.STACK_MCP_PORT ?? 8787);
-  const clientId = process.env.STACK_MCP_GITHUB_CLIENT_ID ?? "";
-  const userId = process.env.STACK_MCP_GITHUB_USER_ID ?? "";
+  const port = Number(process.env.ASTRAL_ROUTER_PORT ?? 8787);
+  const clientId = process.env.ASTRAL_ROUTER_GITHUB_CLIENT_ID ?? "";
+  const userId = process.env.ASTRAL_ROUTER_GITHUB_USER_ID ?? "";
   if ((clientId || userId) && !(/^[A-Za-z0-9._-]{10,60}$/.test(clientId) && /^[1-9]\d{0,14}$/.test(userId))) {
-    console.error("stack-mcp: GitHub sign-in needs both STACK_MCP_GITHUB_CLIENT_ID (the OAuth app's client ID) and " +
-      "STACK_MCP_GITHUB_USER_ID (your numeric GitHub user ID), or neither; not starting HTTP.");
+    console.error("astral-router: GitHub sign-in needs both ASTRAL_ROUTER_GITHUB_CLIENT_ID (the OAuth app's client ID) and " +
+      "ASTRAL_ROUTER_GITHUB_USER_ID (your numeric GitHub user ID), or neither; not starting HTTP.");
     process.exit(1);
   }
   const github = clientId ? { clientId, userId: Number(userId) } : undefined;
-  const oauth = createOAuth({ token, port, publicHost: process.env.STACK_MCP_PUBLIC_HOST, github });
-  const hookSecret = process.env.STACK_MCP_WEBHOOK_SECRET ?? "";
+  const oauth = createOAuth({ token, port, publicHost: process.env.ASTRAL_ROUTER_PUBLIC_HOST, github });
+  const hookSecret = process.env.ASTRAL_ROUTER_WEBHOOK_SECRET ?? "";
   const maxRequestBodySize = 1024 * 1024;
   const fail = (reason: string) => {
-    console.error(`stack-mcp: cannot listen on 127.0.0.1:${port}: ${reason}`);
+    console.error(`astral-router: cannot listen on 127.0.0.1:${port}: ${reason}`);
     process.exit(1);
   };
   // Windows lets Bun bind a port another process is already serving, so ask first.
@@ -174,7 +174,7 @@ async function serveHttp() {
       development: false,
       fetch(request) {
         const { pathname } = new URL(request.url);
-        if (pathname === "/health") return Response.json({ status: "ok", name: "stack-mcp" });
+        if (pathname === "/health") return Response.json({ status: "ok", name: "astral-router" });
         if (pathname === "/mcp") return mcp(request);
         if (pathname === "/github-webhook" && hookSecret.length >= 32) {
           return webhook(request, hookSecret, () => writeFileSync(join(HERE, "update.request"), ""));
@@ -186,13 +186,13 @@ async function serveHttp() {
   } catch (error) {
     fail((error as { code?: string }).code === "EADDRINUSE" ? "the port is already in use" : String(error));
   }
-  console.error(`stack-mcp: listening on http://127.0.0.1:${port}/mcp`);
+  console.error(`astral-router: listening on http://127.0.0.1:${port}/mcp`);
 }
 
 if (import.meta.main) {
-  for (const w of warnings) console.error(`stack-mcp: warning: ${w}`);
+  for (const w of warnings) console.error(`astral-router: warning: ${w}`);
   const counts = sources.map((src) => `${src} ${[...skills.values()].filter((s) => s.source === src).length}`);
-  console.error(`stack-mcp: ${skills.size} skills (${counts.join(", ")}), ${refs.size} refs, ${aas.size} aas indexed; missing: ${missing.join(", ") || "none"}`);
+  console.error(`astral-router: ${skills.size} skills (${counts.join(", ")}), ${refs.size} refs, ${aas.size} aas indexed; missing: ${missing.join(", ") || "none"}`);
   if (HTTP) await serveHttp();
   else serveStdio(() => createServer({ local: true }));
 }

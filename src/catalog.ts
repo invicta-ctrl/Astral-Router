@@ -31,7 +31,7 @@ function resolveIn(skill: Skill, parts: string[]) {
   if (names.some((n) => ENV_NAME.test(n))) throw new Error(NO_ENV);
   const last = names.pop()!;
   if (names.some((n) => HIDDEN_DIR.test(n)) || (isDir ? HIDDEN_DIR : HIDDEN_FILE).test(last)) {
-    throw new Error(`Refused: hidden by stack-mcp (tests, changelogs, templates, images, fonts). It is on disk at ${real}`);
+    throw new Error(`Refused: hidden by astral-router (tests, changelogs, templates, images, fonts). It is on disk at ${real}`);
   }
   return real;
 }

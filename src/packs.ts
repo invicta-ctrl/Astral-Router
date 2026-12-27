@@ -50,7 +50,7 @@ export function loadPacks(file = PACKS_FILE) {
   const errors: string[] = [];
   const bad = (what: string, why: string) => {
     errors.push(`${what}: ${why}`);
-    console.error(`stack-mcp: warning: packs.json ${what} skipped: ${why}`);
+    console.error(`astral-router: warning: packs.json ${what} skipped: ${why}`);
   };
   const why = (e: z.ZodError) => e.issues.map((i) => `${i.path.join(".") || "entry"} ${i.message}`).join("; ");
   let data: { packs?: unknown; servers?: unknown } = {};

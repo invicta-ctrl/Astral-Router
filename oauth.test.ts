@@ -341,7 +341,7 @@ test("GitHub mode: full flow for a public client, pending first, then success", 
 
   expect(gh.calls.map((c) => c.url)).toEqual([DEVICE_URL, TOKEN_URL, TOKEN_URL, TOKEN_URL, USER_URL]);
   const sent = gh.calls.map((c) => [c.init.method, c.init.headers, c.init.body && String(c.init.body)]);
-  const headers = { Accept: "application/json", "User-Agent": "stack-mcp" };
+  const headers = { Accept: "application/json", "User-Agent": "astral-router" };
   const poll = String(new URLSearchParams({ client_id: APP, device_code: DEVICE_CODE, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }));
   // Nothing else is sent: no scope, no client secret, nothing about the owner.
   expect(sent[0]).toEqual(["POST", headers, `client_id=${APP}`]);
@@ -472,7 +472,7 @@ test("GitHub mode: GitHub down, answering with garbage, or misconfigured", async
   }
 
   const fresh = githubMode();
-  for (const [error, hint] of [["device_flow_disabled", "Enable Device Flow"], ["incorrect_client_credentials", "STACK_MCP_GITHUB_CLIENT_ID"]]) {
+  for (const [error, hint] of [["device_flow_disabled", "Enable Device Flow"], ["incorrect_client_credentials", "ASTRAL_ROUTER_GITHUB_CLIENT_ID"]]) {
     fresh.replies[DEVICE_URL] = Response.json({ error }, { status: 400 });
     const atStart = await fresh.start(params);
     fresh.replies[DEVICE_URL] = good[DEVICE_URL];

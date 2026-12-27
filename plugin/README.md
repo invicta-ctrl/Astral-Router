@@ -5,7 +5,7 @@ Adds Astral Router's session-start and per-prompt hints to Claude Code, together
 
 - **Router hooks** run `src/cli.ts` of the repo named in `~/.config/astral-router/home` (written by `setup.mjs`).
   No file, a crash or a slow run means no output; a prompt is never blocked.
-- **No MCP server here.** The server is already registered as `stack-mcp`.
+- **No MCP server here.** The server is already registered as `astral-router`.
 - **No Caveman hooks.** Caveman's prose hook stays off so it cannot clash with Ponytail.
 - **Do not run it together with `ponytail@ponytail`**: every Ponytail hook would run twice.
 - Ponytail's commands are now `astral-router:ponytail...`; `/ponytail <level>` still switches the level.

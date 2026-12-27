@@ -118,15 +118,15 @@ test("batch files are refused", async () => {
 });
 
 test("children get a minimal environment without secrets", async () => {
-  const planted = { STACK_MCP_TOKEN: "t".repeat(40), GITHUB_TOKEN: "g", MY_API_KEY: "k", UNRELATED_SETTING: "u" };
+  const planted = { ASTRAL_ROUTER_TOKEN: "t".repeat(40), GITHUB_TOKEN: "g", MY_API_KEY: "k", UNRELATED_SETTING: "u" };
   Object.assign(process.env, planted);
   try {
-    const m = manager({ fx: def({ env: { OWN: "1", STACK_MCP_WEBHOOK_SECRET: "s" } }) });
+    const m = manager({ fx: def({ env: { OWN: "1", ASTRAL_ROUTER_WEBHOOK_SECRET: "s" } }) });
     const seen = (JSON.parse(await call(m, "env")) as string[]).map((n) => n.toUpperCase());
     expect(seen).toContain("PATH");
     expect(seen).toContain("OWN");
-    for (const name of [...Object.keys(planted), "STACK_MCP_WEBHOOK_SECRET"]) expect(seen).not.toContain(name);
-    expect(Object.keys(childEnv()).filter((n) => /token|secret|key|stack_mcp/i.test(n))).toEqual([]);
+    for (const name of [...Object.keys(planted), "ASTRAL_ROUTER_WEBHOOK_SECRET"]) expect(seen).not.toContain(name);
+    expect(Object.keys(childEnv()).filter((n) => /token|secret|key|astral_router/i.test(n))).toEqual([]);
     await m.stopAll();
   } finally {
     for (const name of Object.keys(planted)) delete process.env[name];

@@ -29,19 +29,19 @@ function Test-Version {
 
     $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
     $listener.Start(); $spare = $listener.LocalEndpoint.Port; $listener.Stop()
-    $before = $env:STACK_MCP_PORT
+    $before = $env:ASTRAL_ROUTER_PORT
     $trial = $null
     try {
-        $env:STACK_MCP_PORT = "$spare"
+        $env:ASTRAL_ROUTER_PORT = "$spare"
         $trial = Start-Process -FilePath (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Source `
             -ArgumentList 'run', "`"$PSScriptRoot\server.ts`"", '--http' -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru
         for ($i = 0; $i -lt 30 -and -not $trial.HasExited; $i++) {
-            try { if ((Invoke-RestMethod -Uri "http://127.0.0.1:$spare/health" -TimeoutSec 2).name -eq 'stack-mcp') { return $true } } catch { }
+            try { if ((Invoke-RestMethod -Uri "http://127.0.0.1:$spare/health" -TimeoutSec 2).name -eq 'astral-router') { return $true } } catch { }
             Start-Sleep -Milliseconds 500
         }
         return $false
     } finally {
-        $env:STACK_MCP_PORT = $before
+        $env:ASTRAL_ROUTER_PORT = $before
         if ($trial -and -not $trial.HasExited) { Stop-Process -Id $trial.Id -Force }
     }
 }

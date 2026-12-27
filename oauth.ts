@@ -1,5 +1,5 @@
 // OAuth 2.1 for --http mode, single owner. Nothing is stored: everything issued is base64url(JSON) + "." + HMAC
-// under a key derived from STACK_MCP_TOKEN, so changing that token revokes all of it. Never log any of these values.
+// under a key derived from ASTRAL_ROUTER_TOKEN, so changing that token revokes all of it. Never log any of these values.
 // The owner approves by pasting that token or, with GitHub settings, by GitHub's device flow.
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { getOAuthProtectedResourceMetadataUrl, oauthMetadataResponse, readRequestBody } from "@modelcontextprotocol/server";
@@ -87,7 +87,7 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
   github?: { clientId: string; userId: number };
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }) {
-  const key = createHmac("sha256", token).update("stack-mcp oauth v1").digest();
+  const key = createHmac("sha256", token).update("astral-router oauth v1").digest();
   const mac = (s: string) => createHmac("sha256", key).update(s).digest("base64url");
   const seconds = () => Math.floor(now() / 1000);
   const usedCodes = new Map<string, number>();
@@ -107,7 +107,7 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
   }
 
   // The GitHub device_code is a credential: it goes through the browser only encrypted, bound to this one request.
-  const deviceKey = createHmac("sha256", token).update("stack-mcp github device v1").digest();
+  const deviceKey = createHmac("sha256", token).update("astral-router github device v1").digest();
   type Device = { d: string; u: string; exp: number };
 
   function lock(device: Device, context: string) {
@@ -140,13 +140,13 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
     try {
       const response = await send(url, {
         ...init,
-        headers: { Accept: "application/json", "User-Agent": "stack-mcp", ...init.headers },
+        headers: { Accept: "application/json", "User-Agent": "astral-router", ...init.headers },
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
       });
       const answer = await response.json() as Record<string, unknown>;
       if (answer.error === "device_flow_disabled") return problem("Turn on &quot;Enable Device Flow&quot; in your GitHub OAuth app.", 502);
-      if (answer.error === "incorrect_client_credentials") return problem("Check STACK_MCP_GITHUB_CLIENT_ID in .env.", 502);
+      if (answer.error === "incorrect_client_credentials") return problem("Check ASTRAL_ROUTER_GITHUB_CLIENT_ID in .env.", 502);
       // OAuth errors can come with any status; anything else must be a success.
       return response.ok || typeof answer.error === "string" ? answer : noAnswer();
     } catch {
@@ -249,7 +249,7 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
         if (same(params.get("key") ?? "", token)) return approve();
       }
       return consent(posted ? "That key is not correct." : "", posted ? 401 : 200,
-        `<label for="key">STACK_MCP_TOKEN from the .env file on your computer</label>` +
+        `<label for="key">ASTRAL_ROUTER_TOKEN from the .env file on your computer</label>` +
           `<input type="password" id="key" name="key" autocomplete="off" required>` +
           `<button name="action" value="approve">Approve</button>` +
           `<button name="action" value="deny" formnovalidate>Deny</button>`,
@@ -316,7 +316,7 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
       : client?.auth === "client_secret_post" && !basic ? params.get("client_secret")
       : undefined;
     if (!client || (client.auth !== "none" && !same(secret ?? "", secretFor(clientId)))) {
-      return fail("invalid_client", 401, /^Basic/i.test(header) ? { "WWW-Authenticate": 'Basic realm="stack-mcp"' } : {});
+      return fail("invalid_client", 401, /^Basic/i.test(header) ? { "WWW-Authenticate": 'Basic realm="astral-router"' } : {});
     }
 
     const grant = params.get("grant_type");

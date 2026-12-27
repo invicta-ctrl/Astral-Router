@@ -3,7 +3,7 @@
 An MCP server that gives agents one catalog of skills: it routes a task to the right skill (`route_task`), lists and
 reads skills (`fs_list`, `read_skill`), and searches free learning references (`lookup_ref`) and a long tail of extra
 skills (`search_longtail`). Apps start it with `bun run D:/Download/MCPFS/server.ts` (stdio). `start-remote.ps1` serves
-it over HTTP with sign-in. Server names that clients see are still `stack-mcp`.
+it over HTTP with sign-in. Server name is `astral-router`.
 
 `packs.json` is the one place that says which skill stacks and child tool servers there are. A skill in a pack's
 `preferred` list has a bare name (`systematic-debugging`); every other one is `<pack>/<name>` (`gstack/retro`).
@@ -80,6 +80,6 @@ commit, runs the tests and starts it on a spare port. If that fails, the version
 
 ## Secrets
 
-In `.env` next to `server.ts`, read only by the HTTP server: `STACK_MCP_TOKEN`, `STACK_MCP_GITHUB_CLIENT_ID`,
-`STACK_MCP_GITHUB_USER_ID`, `STACK_MCP_WEBHOOK_SECRET`, `STACK_MCP_PUBLIC_HOST`, `STACK_MCP_PORT`. Git ignores it
+In `.env` next to `server.ts`, read only by the HTTP server: `ASTRAL_ROUTER_TOKEN`, `ASTRAL_ROUTER_GITHUB_CLIENT_ID`,
+`ASTRAL_ROUTER_GITHUB_USER_ID`, `ASTRAL_ROUTER_WEBHOOK_SECRET`, `ASTRAL_ROUTER_PUBLIC_HOST`, `ASTRAL_ROUTER_PORT`. Git ignores it
 (`.gitignore` is an allowlist), and `.env` files are never served as skill files. Do not put secrets in `packs.json`.

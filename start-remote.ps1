@@ -1,11 +1,11 @@
-# Starts stack-mcp over HTTP on 127.0.0.1 and, with -Tunnel, publishes it through a cloudflared tunnel:
+# Starts astral-router over HTTP on 127.0.0.1 and, with -Tunnel, publishes it through a cloudflared tunnel:
 # the named one in cloudflared-named.yml if that file is here, else a quick tunnel.
 # Works in Windows PowerShell 5.1. The token is never read or printed here: server.ts loads it from .env.
 param([switch]$Tunnel)
 $ErrorActionPreference = 'Stop'
 
 $envFile = Join-Path $PSScriptRoot '.env'
-if (-not (Test-Path -LiteralPath $envFile)) { throw "No .env in $PSScriptRoot (it must define STACK_MCP_TOKEN)." }
+if (-not (Test-Path -LiteralPath $envFile)) { throw "No .env in $PSScriptRoot (it must define ASTRAL_ROUTER_TOKEN)." }
 
 # Same precedence as the server: a real environment variable wins over .env.
 function Get-Setting($name, $pattern = '\S+') {
@@ -18,18 +18,18 @@ function Get-Setting($name, $pattern = '\S+') {
     $value
 }
 
-$port = Get-Setting 'STACK_MCP_PORT' '\d+'
+$port = Get-Setting 'ASTRAL_ROUTER_PORT' '\d+'
 if (-not $port) { $port = 8787 }
 $port = [int]$port
 
-$github = Get-Setting 'STACK_MCP_GITHUB_CLIENT_ID'
+$github = Get-Setting 'ASTRAL_ROUTER_GITHUB_CLIENT_ID'
 
 # A named tunnel (permanent address) is used when its settings file is next to this script.
 $named = Join-Path $PSScriptRoot 'cloudflared-named.yml'
 $publicHost = $null
 if (Test-Path -LiteralPath $named) {
-    $publicHost = Get-Setting 'STACK_MCP_PUBLIC_HOST'
-    if (-not $publicHost) { throw "$named exists but STACK_MCP_PUBLIC_HOST is not set. Set it in $envFile to the tunnel's host name, or sign-in answers 404 there." }
+    $publicHost = Get-Setting 'ASTRAL_ROUTER_PUBLIC_HOST'
+    if (-not $publicHost) { throw "$named exists but ASTRAL_ROUTER_PUBLIC_HOST is not set. Set it in $envFile to the tunnel's host name, or sign-in answers 404 there." }
     # The health check below covers $port only, so the tunnel must lead there.
     if ((Get-Content -LiteralPath $named -Raw) -notmatch "service:\s*http://127\.0\.0\.1:$port\b") { throw "$named must send its hostname to http://127.0.0.1:$port." }
 }
@@ -37,7 +37,7 @@ if (Test-Path -LiteralPath $named) {
 $client = New-Object System.Net.Sockets.TcpClient
 $busy = $true
 try { $client.Connect('127.0.0.1', $port) } catch { $busy = $false } finally { $client.Close() }
-if ($busy) { throw "Port $port already answers. Not starting and not tunnelling: stop that program or set STACK_MCP_PORT." }
+if ($busy) { throw "Port $port already answers. Not starting and not tunnelling: stop that program or set ASTRAL_ROUTER_PORT." }
 
 $bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Source
 $server = $cloudflared = $null
@@ -46,17 +46,17 @@ try {
     $server = Start-Process -FilePath $bun -ArgumentList 'run', "`"$PSScriptRoot\server.ts`"", '--http' -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru
     $null = $server.Handle
 
-    # Safety: never open a tunnel unless it is stack-mcp that answers on this port.
+    # Safety: never open a tunnel unless it is astral-router that answers on this port.
     $healthy = $false
     $deadline = (Get-Date).AddSeconds(15)
     while (-not $healthy -and (Get-Date) -lt $deadline) {
-        if ($server.HasExited) { throw "stack-mcp exited before answering (see the message above)." }
+        if ($server.HasExited) { throw "astral-router exited before answering (see the message above)." }
         try {
-            $healthy = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2).name -eq 'stack-mcp'
+            $healthy = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2).name -eq 'astral-router'
         } catch { }
         if (-not $healthy) { Start-Sleep -Milliseconds 300 }
     }
-    if (-not $healthy -or $server.HasExited) { throw "stack-mcp did not answer on http://127.0.0.1:$port/health within 15 seconds." }
+    if (-not $healthy -or $server.HasExited) { throw "astral-router did not answer on http://127.0.0.1:$port/health within 15 seconds." }
 
     if ($publicHost) {
         $address = $publicHost
@@ -68,10 +68,10 @@ try {
         $tunnelArgs = 'tunnel', '--config', "`"$config`"", '--url', "http://127.0.0.1:$port"
         $command = "cloudflared tunnel --config `"$config`" --url http://127.0.0.1:$port"
     }
-    $tokenAt = "STACK_MCP_TOKEN in $envFile"
-    if ($env:STACK_MCP_TOKEN) { $tokenAt = 'the STACK_MCP_TOKEN environment variable of this shell' }
+    $tokenAt = "ASTRAL_ROUTER_TOKEN in $envFile"
+    if ($env:ASTRAL_ROUTER_TOKEN) { $tokenAt = 'the ASTRAL_ROUTER_TOKEN environment variable of this shell' }
     Write-Host ""
-    Write-Host "stack-mcp is running on http://127.0.0.1:$port/mcp"
+    Write-Host "astral-router is running on http://127.0.0.1:$port/mcp"
     if ($publicHost) { Write-Host "Permanent address: https://$publicHost/mcp" }
     Write-Host "Tunnel command:  $command"
     Write-Host "Gemini web app or claude.ai (OAuth): add a connector with the URL https://$address/mcp"

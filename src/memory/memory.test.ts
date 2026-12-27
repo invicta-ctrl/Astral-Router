@@ -222,14 +222,14 @@ const fake = (...parts: string[]) => parts.join(""); // assembled so no scanner 
 const REFUSED = [
   fake("-----BEGIN ", "RSA PRIVATE KEY-----"), fake("gh", "p_", "a1".repeat(18)), fake("github_", "pat_", "a1".repeat(20)),
   fake("s", "k-proj-", "a1".repeat(20)), fake("AK", "IA", "ABCDEFGHIJKLMNOP"), fake("Authorization: Bear", "er ", "abc123".repeat(5)),
-  fake("STACK_MCP_TO", "KEN=", "0f".repeat(32)), fake("postgres://app:", "s3cretpw@db/x"),
+  fake("ASTRAL_ROUTER_TO", "KEN=", "0f".repeat(32)), fake("postgres://app:", "s3cretpw@db/x"),
   fake("pass", "word=hunter2"), fake("pass", "word: hunter2."), fake("sec", "ret=Xk9!mQ2pLw"), fake('"api', 'Key": "AbCdEfGhIjKl"'),
   fake("pass", "word = 'correct-horse'"), fake("xox", "b-1234567890-abcdef"), fake("xox", "p-1234567890-abcdef"),
   fake("AI", "za", "Sy0".repeat(12)), fake("sk_", "live_", "a1".repeat(12)), fake("glp", "at-", "a1".repeat(10)),
   fake("np", "m_", "a1".repeat(18)), fake("Authorization: Bas", "ic dXNlcjpwYXNzd29yZA=="),
 ];
 const ALLOWED = [
-  "Bearer authentication is required", "set password=$DB_PASSWORD", "the token lives in STACK_MCP_TOKEN", "task-runner-for-the-queue-v2",
+  "Bearer authentication is required", "set password=$DB_PASSWORD", "the token lives in ASTRAL_ROUTER_TOKEN", "task-runner-for-the-queue-v2",
   "password reset flow", "token = process.env.TOKEN_V2", "password = req.body.password", "pwd=~/projects", "use sk-learn-pipeline-v2",
   "const token = await getToken()", "secret = crypto.randomBytes(32)", "password: string", '"apiKey": "<your key>"',
   "token: Option<String>", "secret: config.secret2", "password=********", "pwd: D:\\work\\app2", "max token=200000", "Basic auth is off",
