@@ -24,7 +24,8 @@ $action = New-ScheduledTaskAction -Execute 'powershell.exe' -WorkingDirectory $P
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 $trigger.Delay = 'PT30S' # give the network time to come up
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+    -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 $null = Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Force `
     -Description 'Runs the Astral Router MCP server and its Cloudflare tunnel.'
 Start-ScheduledTask -TaskName $name
