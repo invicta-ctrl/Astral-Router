@@ -68,8 +68,24 @@ export function loadPacks(file = PACKS_FILE) {
   }
   for (const [name, entry] of Object.entries(data.servers ?? {})) {
     const parsed = ServerEntry.safeParse(entry);
-    if (parsed.success) servers[name] = parsed.data;
-    else bad(`server ${name}`, why(parsed.error));
+    if (parsed.success) {
+      const bridgeDir = (process.env.ASTRAL_BRIDGE_DIR || "D:/Documents/Projects/Astral/bridge").replace(/\\/g, "/");
+      const expandedArgs: string[] = [];
+      for (const arg of parsed.data.args) {
+        if (arg === "${ASTRAL_EXTRA_ALLOW_ROOTS}") {
+          const extras = (process.env.ASTRAL_EXTRA_ALLOW_ROOTS || "")
+            .split(";")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const extra of extras) {
+            expandedArgs.push("--allow-root", extra);
+          }
+        } else {
+          expandedArgs.push(arg.replace(/\$\{ASTRAL_BRIDGE_DIR\}/g, bridgeDir));
+        }
+      }
+      servers[name] = { ...parsed.data, args: expandedArgs };
+    } else bad(`server ${name}`, why(parsed.error));
   }
   return { packs, servers, errors };
 }

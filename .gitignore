@@ -11,6 +11,9 @@
 !/packs.json
 !/tool-manifest.json
 !/README.md
+!/AGENTS.md
+!/SECURITY.md
+!/.github/
 !/src/
 !/scripts/
 !/plugin/
@@ -19,4 +22,4 @@
 !/start-remote.ps1
 !/autostart.ps1
 !/update.ps1
-!/cloudflared-quick.yml
+!/custom/

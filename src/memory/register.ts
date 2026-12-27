@@ -18,11 +18,13 @@ export function projectProfile(cwd: string) {
   }
 }
 
+const FAIL_CLOSED_ERRORS = new Set(["READING_OFF", "WRITING_OFF", "PERMISSION_DENIED", "INSUFFICIENT_TIER"]);
+
 async function callCortexTool(
   manager: Manager | undefined,
   tool: string,
   args: Record<string, unknown>,
-): Promise<{ ok: boolean; parsed?: Record<string, unknown>; text?: string }> {
+): Promise<{ ok: boolean; blocked?: boolean; error?: string; message?: string; parsed?: Record<string, unknown>; text?: string }> {
   if (!manager || process.env.ASTRAL_CORTEX_DISABLED === "1") return { ok: false };
   try {
     const res = await manager.use("astral-cortex", (client, options) =>
@@ -35,6 +37,17 @@ async function callCortexTool(
     if (!text) return { ok: !res.isError };
     try {
       const parsed = JSON.parse(text) as Record<string, unknown>;
+      const errCode = typeof parsed.error === "string" ? parsed.error : undefined;
+      if (errCode && FAIL_CLOSED_ERRORS.has(errCode)) {
+        return {
+          ok: false,
+          blocked: true,
+          error: errCode,
+          message: typeof parsed.message === "string" ? parsed.message : `Blocked by Cortex (${errCode})`,
+          parsed,
+          text,
+        };
+      }
       return { ok: parsed.ok !== false && !res.isError, parsed, text };
     } catch {
       return { ok: !res.isError, text };
@@ -129,6 +142,9 @@ export function registerMemory(server: McpServer, manager?: Manager) {
       source_app: "astral-router",
       idempotency_key: `memsave_${idempKey}`,
     });
+    if (cortex.blocked) {
+      return { content: [{ type: "text" as const, text: `Cortex denied write (${cortex.error}): ${cortex.message}` }], isError: true };
+    }
     if (cortex.ok && cortex.parsed?.data) {
       const d = cortex.parsed.data as { self_engram_id?: string; ai_engram_id?: string; deduplicated?: boolean };
       return reply(
@@ -171,6 +187,9 @@ export function registerMemory(server: McpServer, manager?: Manager) {
       shelf: args.shelf ?? "all",
       limit: args.limit,
     });
+    if (cortex.blocked) {
+      return { content: [{ type: "text" as const, text: `Cortex denied read (${cortex.error}): ${cortex.message}` }], isError: true };
+    }
     if (cortex.ok && cortex.parsed?.data) {
       const data = cortex.parsed.data as { hits?: Array<{ engram_id: string; shelf: string; author_role: string; title: string; snippet: string; created_at: string }> };
       const hits = data.hits ?? [];

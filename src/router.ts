@@ -116,7 +116,7 @@ const askedWords = (text: string) => words(SAME.reduce((t, [from, to]) => t.repl
 /** How much a word says about a task: the rarer among the skills, the more. */
 export function weight(word: string) {
   stats();
-  return Math.log(skills.size / (df.get(word) ?? 1));
+  return Math.log(1 + (skills.size + 1) / ((df.get(word) ?? 0) + 1));
 }
 
 let longtail: Set<string> | undefined; // words in the long tail's skill names: topics no routed skill may cover
@@ -165,8 +165,8 @@ function rank(task: string, { stack = [], boost = [], learned }: RouteOptions) {
     let keywords = 0;
     const boostWords = TRIGGER_BOOSTS[s.slug] ? words(TRIGGER_BOOSTS[s.slug]!.join(" ")) : undefined;
     for (const w of asked) {
-      if (s.words.has(w)) keywords += Math.log(skills.size / df.get(w)!) * (VERBS.has(w) ? 0.3 : s.slugWords.has(w) ? 2 : 1);
-      else if (boostWords?.has(w)) keywords += Math.log(skills.size / (df.get(w) ?? 1)) * 0.9;
+      if (s.words.has(w)) keywords += weight(w) * (VERBS.has(w) ? 0.3 : s.slugWords.has(w) ? 2 : 1);
+      else if (boostWords?.has(w)) keywords += weight(w) * 0.9;
     }
     const hint = bonus.get(s.slug) ?? 0;
     const use = s.explicit ? 0 : learned?.get(s.slug)?.strength ?? 0; // explicit-only skills are never learned in

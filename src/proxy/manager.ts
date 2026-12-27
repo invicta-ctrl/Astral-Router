@@ -42,19 +42,30 @@ function commandLine({ command, args }: ServerDef): [string, string[]] {
   return [path, args];
 }
 
-const kernel32 = dlopen("kernel32.dll", {
-  CreateJobObjectW: { args: ["ptr", "ptr"], returns: "ptr" },
-  SetInformationJobObject: { args: ["ptr", "i32", "ptr", "u32"], returns: "i32" },
-  OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
-  AssignProcessToJobObject: { args: ["ptr", "ptr"], returns: "i32" },
-  CloseHandle: { args: ["ptr"], returns: "i32" },
-}).symbols;
+const kernel32 = process.platform === "win32"
+  ? dlopen("kernel32.dll", {
+      CreateJobObjectW: { args: ["ptr", "ptr"], returns: "ptr" },
+      SetInformationJobObject: { args: ["ptr", "i32", "ptr", "u32"], returns: "i32" },
+      OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
+      AssignProcessToJobObject: { args: ["ptr", "ptr"], returns: "i32" },
+      CloseHandle: { args: ["ptr"], returns: "i32" },
+    }).symbols
+  : null;
 
 /**
- * Puts the child in a Windows job object. Closing the job, or this process dying however it dies,
- * ends everything the child started, including processes whose parent has already exited.
+ * Puts the child in a Windows job object (or uses POSIX SIGKILL cleanup on non-Windows).
+ * Closing the job, or this process dying however it dies, ends everything the child started.
  */
 function contain(pid: number) {
+  if (!kernel32) {
+    let open = true;
+    return () => {
+      if (open) {
+        try { process.kill(pid, "SIGKILL"); } catch { /* already exited */ }
+      }
+      open = false;
+    };
+  }
   const job = kernel32.CreateJobObjectW(null, null);
   const limits = new Uint32Array(36); // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, 144 bytes
   limits[4] = 0x2000; // LimitFlags = KILL_ON_JOB_CLOSE

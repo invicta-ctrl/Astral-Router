@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - run: bun install --frozen-lockfile
+      - run: bun test src/cortex-and-custom.test.ts
+      - run: bun test src/memory/memory.test.ts src/proxy/proxy.test.ts
+        env:
+          ASTRAL_CORTEX_DISABLED: "1"
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tracked-file secret, PII & forbidden-path audit
+        run: |
+          set -euo pipefail
+          BAD_FILES=$(git ls-files | grep -E '(^|/)\.env|\.env$|cloudflared.*\.yml$|\.sqlite' || true)
+          if [ -n "$BAD_FILES" ]; then echo "FAIL: $BAD_FILES"; exit 1; fi
+          BAD_CONTENT=$(git grep -n -E '[A-Za-z]:[/\\]Users[/\\][A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9]{20}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json' -- ':!.github/workflows/ci.yml' ':!src/memory/memory.test.ts' || true)
+          if [ -n "$BAD_CONTENT" ]; then echo "FAIL: $BAD_CONTENT"; exit 1; fi
+          echo "PASS: 0 forbidden files, 0 secret/PII matches"
+
+      - name: Lint GitHub Actions workflows with zizmor
+        run: |
+          python3 -m pip install --quiet --user zizmor==1.5.2
+          ~/.local/bin/zizmor --persona=regular .github/workflows/
