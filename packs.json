@@ -98,6 +98,7 @@
     "astral-bridge": {
       "command": "bun",
       "args": [
+        "--env-file=D:/Download/Astral-Bridge/.env",
         "run",
         "D:/Download/Astral-Bridge/server.ts",
         "--root",
@@ -115,15 +116,15 @@
         "--allow-root",
         "D:/Download/MCPFS",
         "--tool-mode",
-        "standard",
+        "full",
         "--write",
-        "off",
+        "workspace",
         "--bash",
-        "off",
+        "full",
         "--codex-sessions",
-        "off"
+        "read"
       ],
-      "description": "Access allowed local PC workspaces, inspect git diffs/files, handoffs, pro context, and fail-closed REA reverse-engineering tools"
+      "description": "Access allowed local PC workspaces, git, bash, handoffs, pro context, and full fail-closed REA 7.0.0 reverse-engineering tools"
     }
   }
 }
