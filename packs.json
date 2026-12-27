@@ -31,7 +31,7 @@
       "name": "superpowers",
       "folder": "obra-superpowers",
       "roots": ["skills"],
-      "preferred": ["brainstorming", "subagent-driven-development", "dispatching-parallel-agents", "using-git-worktrees", "systematic-debugging", "test-driven-development", "verification-before-completion"]
+      "preferred": ["brainstorming", "writing-plans", "executing-plans", "subagent-driven-development", "dispatching-parallel-agents", "using-git-worktrees", "systematic-debugging", "test-driven-development", "verification-before-completion"]
     },
     {
       "name": "ecc",
@@ -77,6 +77,36 @@
       "preferred": ["cavecrew", "caveman", "caveman-commit", "caveman-compress", "caveman-discover", "caveman-evidence-review", "caveman-explore", "caveman-help", "caveman-learn", "caveman-manage", "caveman-optimize", "caveman-review", "caveman-setup", "caveman-stats", "investigate-first", "lean-build", "megacave", "migration", "safe-refactor", "surgical-patch", "ultracave", "verify-and-stop"],
       "files": ["agents/cavecrew-*.md"],
       "explicitOnly": ["caveman", "ultracave", "megacave", "caveman-review"]
+    },
+    {
+      "name": "hallmark",
+      "folder": "nutlope-hallmark",
+      "roots": ["skills"],
+      "preferred": ["hallmark"]
+    },
+    {
+      "name": "impeccable",
+      "folder": "pbakaus-impeccable",
+      "roots": [".claude/skills"],
+      "preferred": ["impeccable"]
+    },
+    {
+      "name": "quadbio-research",
+      "folder": "quadbio-research-agent-skills",
+      "roots": ["skills"],
+      "preferred": ["research-workflow"]
+    },
+    {
+      "name": "deep-research",
+      "folder": "weizhena-deep-research-skills",
+      "roots": ["skills/research-en"],
+      "preferred": ["research-deep", "research-report"]
+    },
+    {
+      "name": "agent-research",
+      "folder": "lingzhi227-agent-research-skills",
+      "roots": ["skills"],
+      "preferred": ["research-planning", "literature-review", "literature-search", "github-research", "experiment-design", "atomic-decomposition", "novelty-assessment", "survey-generation"]
     }
   ],
   "servers": {

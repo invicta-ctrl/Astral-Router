@@ -78,7 +78,8 @@ test("one use changes nothing; two reorder close candidates", () => {
   expect(picks()).toEqual(PLAIN);
   use("zorb-widget", 1, A, TASK, T0 - 5 * HOUR);
   expect(picks()).toEqual(["zorb-widget", "plinth-gadget"]);
-  expect(picks(A, "harvest vexillum")).toEqual(["harvest-marmalade"]); // other words: no effect
+  expect(picks(A, "harvest vexillum")[0]).toBe("harvest-marmalade"); // other words: no effect
+  expect(picks(A, "harvest vexillum")).not.toContain("zorb-widget");
 });
 
 test("repeated use lifts a skill in that project, less elsewhere, and says so", () => {

@@ -5,6 +5,14 @@ const HINTS: [RegExp, string][] = [
   [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace/, "systematic-debugging"],
   [/\btdd\b|test[- ]driven|unit tests?/, "test-driven-development"],
   [/brainstorm|new feature|ideat/, "brainstorming"],
+  [/\bplan(ning)?\b|implementation plan|write a plan|step[- ]by[- ]step plan/, "writing-plans"],
+  [/research plan|research roadmap|study design/, "research-planning research-workflow"],
+  [/deep research|research report|comprehensive research/, "research-deep research-report"],
+  [/literature review|literature search|related work|papers?\b|citations?\b/, "literature-review literature-search"],
+  [/github research|find repos|open.?source survey/, "github-research"],
+  [/experiment design|hypothesis|ablation|novelty/, "experiment-design novelty-assessment"],
+  [/atomic decompos|break down complex/, "atomic-decomposition"],
+  [/survey generation|state of the art/, "survey-generation"],
   [/bloat|over.?engineer|dead code|unused code|simplif/, "ponytail-audit"],
   [/tech(nical)? debt/, "ponytail-debt"],
   [/code review|review.*(diff|\bpr\b|pull request)/, "review ponytail-review"],
@@ -44,12 +52,13 @@ const CATEGORIES: [RegExp, string][] = [
 
 // Competing skills that cover the same workflow: pick only the highest-scoring winner.
 const CONFLICT_GROUPS: string[][] = [
-  ["taste-skill", "ui-ux-pro-max"],
+  ["taste-skill", "ui-ux-pro-max", "hallmark", "impeccable"],
   ["review", "ponytail-review", "caveman-review"],
   ["systematic-debugging", "ecc/diagnosing-bugs"],
   ["brainstorming", "office-hours"],
   ["test-driven-development", "ecc/tdd"],
   ["land-and-deploy", "gstack-ship"],
+  ["research-deep", "deep-research/research", "agent-research/deep-research", "ecc/deep-research", "research"],
 ];
 
 export function detectCategories(task: string): string[] {
