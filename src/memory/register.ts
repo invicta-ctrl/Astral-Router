@@ -1,6 +1,9 @@
-// Memory tools. For local stdio clients only: they read folders and private notes on this PC.
+// Unified memory tools: route memory_save and memory_search through astral-cortex
+// (with optional ASTRAL_MEMORIA_MCP_URL fallback and fail-safe local fallback if Cortex is disabled).
+import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
+import type { Manager } from "../proxy/manager";
 import { registerProject } from "./projects";
 import { context, KINDS, LIMITS, NOTES_LABEL, remove, save, search } from "./store";
 
@@ -15,7 +18,75 @@ export function projectProfile(cwd: string) {
   }
 }
 
-export function registerMemory(server: McpServer) {
+async function callCortexTool(
+  manager: Manager | undefined,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<{ ok: boolean; parsed?: Record<string, unknown>; text?: string }> {
+  if (!manager || process.env.ASTRAL_CORTEX_DISABLED === "1") return { ok: false };
+  try {
+    const res = await manager.use("astral-cortex", (client, options) =>
+      client.callTool({ name: tool, arguments: args }, options),
+    );
+    const text = res.content
+      .map((c) => (c.type === "text" ? c.text : ""))
+      .filter(Boolean)
+      .join("\n");
+    if (!text) return { ok: !res.isError };
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      return { ok: parsed.ok !== false && !res.isError, parsed, text };
+    } catch {
+      return { ok: !res.isError, text };
+    }
+  } catch (err) {
+    console.error(`astral-router: astral-cortex ${tool} unavailable (${(err as Error).message})`);
+    return { ok: false };
+  }
+}
+
+async function callMemoriaFallback(tool: string, args: Record<string, unknown>): Promise<{ ok: boolean; text?: string }> {
+  const url = process.env.ASTRAL_MEMORIA_MCP_URL;
+  if (!url) return { ok: false };
+  try {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!resp.ok) return { ok: false };
+    const body = (await resp.json()) as { result?: { content?: Array<{ text?: string }> } };
+    const text = body.result?.content?.map((c) => c.text ?? "").filter(Boolean).join("\n");
+    return { ok: Boolean(text), text };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Scenario B: non-blocking, fail-safe auto-ingest of routed session turns onto Cortex `saved` shelf. */
+export function autoIngestRouteTurn(
+  manager: Manager | undefined,
+  sessionId: string,
+  turnIndex: number,
+  task: string,
+  routeOutput: string,
+  projectSlug?: string,
+): void {
+  if (!manager || process.env.ASTRAL_CORTEX_DISABLED === "1" || process.env.ASTRAL_AUTO_INGEST === "0") return;
+  const now = new Date().toISOString();
+  void callCortexTool(manager, "cortex_ingest_session", {
+    session_id: sessionId,
+    source_app: "astral-router",
+    ...(projectSlug ? { project_slug: projectSlug } : {}),
+    turns: [
+      { turn_index: turnIndex * 2, author_role: "self", content: task, occurred_at: now },
+      { turn_index: turnIndex * 2 + 1, author_role: "ai", content: routeOutput, occurred_at: now },
+    ],
+  }).catch(() => undefined);
+}
+
+export function registerMemory(server: McpServer, manager?: Manager) {
   const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
   const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -30,7 +101,7 @@ export function registerMemory(server: McpServer) {
   }, async (args) => reply(context(args.cwd) || "No project detected for this folder, and no stored notes."));
 
   server.registerTool("memory_save", {
-    description: "Keep a short note for later sessions. Saving the same scope, project, kind and title updates it. Never include secrets. Project scope needs cwd or project_slug.",
+    description: "Save a durable note or research item to Astral Cortex (kept shelf). Falls back gracefully if Cortex is disabled. Never include secrets.",
     inputSchema: z.object({
       scope: z.enum(["global", "project"]),
       cwd: cwd.optional(),
@@ -42,22 +113,83 @@ export function registerMemory(server: McpServer) {
     }),
     annotations: write,
   }, async (args) => {
+    const project = args.project_slug ?? (args.cwd ? registerProject(args.cwd)?.slug : undefined);
+    const idempKey = createHash("sha256")
+      .update(`${args.scope}:${project ?? "global"}:${args.kind}:${args.title}:${args.content}`)
+      .digest("hex")
+      .slice(0, 24);
+
+    const cortex = await callCortexTool(manager, "cortex_save_research", {
+      user_prompt: `[${args.kind}] ${args.title}`,
+      title: args.title,
+      research_body: args.content,
+      sources: [],
+      ...(project ? { project_slug: project } : {}),
+      tags: [...(args.tags ?? []), args.kind, args.scope],
+      source_app: "astral-router",
+      idempotency_key: `memsave_${idempKey}`,
+    });
+    if (cortex.ok && cortex.parsed?.data) {
+      const d = cortex.parsed.data as { self_engram_id?: string; ai_engram_id?: string; deduplicated?: boolean };
+      return reply(
+        `Saved to Astral Cortex (kept shelf${d.deduplicated ? ", deduplicated" : ""}): self=${d.self_engram_id} ai=${d.ai_engram_id} (${project ? `project ${project}` : "global"}).`,
+      );
+    }
+
+    const remote = await callMemoriaFallback("cortex_save_research", {
+      user_prompt: `[${args.kind}] ${args.title}`,
+      title: args.title,
+      research_body: args.content,
+      sources: [],
+      ...(project ? { project_slug: project } : {}),
+      source_app: "astral-router",
+      idempotency_key: `memsave_${idempKey}`,
+    });
+    if (remote.ok && remote.text) return reply(remote.text);
+
+    // Fail-safe local fallback if Cortex & Memoria are unavailable
     const saved = save({ ...args, source: "mcp" });
     return reply(`Saved memory #${saved.id} (${saved.project_slug ? `project ${saved.project_slug}` : "global"}).`);
   });
 
   server.registerTool("memory_search", {
-    description: "Search stored notes. Global notes are always searched; a project's notes only with its cwd or project_slug.",
+    description: "Search Astral Cortex memory across kept and saved shelves (zero-AI FTS5 BM25). Falls back gracefully if Cortex is unavailable.",
     inputSchema: z.object({
       query: z.string().min(1).max(1000),
       cwd: cwd.optional(),
       project_slug: slug.optional(),
       kind: kind.optional(),
+      shelf: z.enum(["kept", "saved", "all"]).optional(),
       limit: z.number().int().min(1).max(20).default(5),
     }),
     annotations: read,
   }, async (args) => {
     const project = args.project_slug ?? (args.cwd ? registerProject(args.cwd)?.slug : undefined);
+    const cortex = await callCortexTool(manager, "cortex_search", {
+      query: args.query,
+      ...(project ? { project_slug: project } : {}),
+      shelf: args.shelf ?? "all",
+      limit: args.limit,
+    });
+    if (cortex.ok && cortex.parsed?.data) {
+      const data = cortex.parsed.data as { hits?: Array<{ engram_id: string; shelf: string; author_role: string; title: string; snippet: string; created_at: string }> };
+      const hits = data.hits ?? [];
+      if (!hits.length) return reply("No matching memories in Astral Cortex.");
+      const lines = hits.map(
+        (h) => `${h.engram_id} [${h.shelf}/${h.author_role}] ${h.title} (${h.created_at.slice(0, 10)})\n${h.snippet}`,
+      );
+      return reply(`Astral Cortex memories:\n\n${lines.join("\n\n")}`);
+    }
+
+    const remote = await callMemoriaFallback("cortex_search", {
+      query: args.query,
+      ...(project ? { project_slug: project } : {}),
+      shelf: args.shelf ?? "all",
+      limit: args.limit,
+    });
+    if (remote.ok && remote.text) return reply(remote.text);
+
+    // Fail-safe local fallback
     const found = search(args.query, { slug: project, kind: args.kind, limit: args.limit });
     if (!found.length) return reply("No stored notes match.");
     const notes = found.map((m) =>
@@ -67,7 +199,7 @@ export function registerMemory(server: McpServer) {
   });
 
   server.registerTool("memory_delete", {
-    description: "Permanently delete one stored note by its id.",
+    description: "Permanently delete one legacy local note by its id.",
     inputSchema: z.object({ id: z.number().int().min(1) }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ id }) => {

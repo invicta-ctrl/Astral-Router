@@ -22648,5 +22648,444 @@
     }
    }
   ]
+ },
+ "astral-cortex": {
+  "server": "astral-cortex",
+  "version": "0.1.0",
+  "tools": [
+   {
+    "name": "cortex_search",
+    "description": "Zero-AI FTS5 BM25 search across non-private, non-redacted Engrams (title 5x, self 1.3x, kept 1.15x).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "query": {
+       "type": "string",
+       "minLength": 1
+      },
+      "author_role": {
+       "type": "string",
+       "enum": [
+        "self",
+        "ai",
+        "other"
+       ]
+      },
+      "shelf": {
+       "type": "string",
+       "enum": [
+        "kept",
+        "saved",
+        "all"
+       ]
+      },
+      "project_slug": {
+       "type": "string"
+      },
+      "from": {
+       "type": "string"
+      },
+      "to": {
+       "type": "string"
+      },
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      }
+     },
+     "required": [
+      "query"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_get_engram",
+    "description": "Retrieve a single non-private, non-redacted Engram by engram_id.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "engram_id": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "engram_id"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_get_folio",
+    "description": "Retrieve a Living Folio by folio_id or slug.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "folio_id": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "folio_id"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_graph_neighbors",
+    "description": "Return typed synapse neighbors (authored, provenance, inferred) for an Engram.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "engram_id": {
+       "type": "string",
+       "minLength": 1
+      },
+      "relation": {
+       "type": "string",
+       "enum": [
+        "authored",
+        "provenance",
+        "inferred"
+       ]
+      }
+     },
+     "required": [
+      "engram_id"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_verify_proof",
+    "description": "Verify SHA-256 partition hash chains across the append-only ledger.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "author_role": {
+       "type": "string",
+       "enum": [
+        "self",
+        "ai",
+        "other"
+       ]
+      }
+     },
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_ui_command",
+    "description": "Emit a typed IPC command to Memoria 3D Neural Spine.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "command": {
+       "type": "string",
+       "enum": [
+        "focus_node",
+        "highlight_path",
+        "filter_author",
+        "filter_time_range",
+        "refresh_graph"
+       ]
+      },
+      "payload": {
+       "type": "object",
+       "additionalProperties": {}
+      }
+     },
+     "required": [
+      "command",
+      "payload"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_spine_snapshot",
+    "description": "Return chronological neural spine nodes and typed synapse edges for Memoria 3D rendering (defaults to shelf='kept').",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "shelf": {
+       "type": "string",
+       "enum": [
+        "kept",
+        "saved",
+        "all"
+       ]
+      },
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 500
+      }
+     },
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_save_research",
+    "description": "Scenario A: Atomically scrub secrets, split user_prompt (self) and research_body+sources (ai) with provenance synapse onto shelf='kept', index in FTS5, mark matching Folios stale, and stage a cited HI",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "user_prompt": {
+       "type": "string",
+       "minLength": 1
+      },
+      "title": {
+       "type": "string",
+       "minLength": 1
+      },
+      "research_body": {
+       "type": "string",
+       "minLength": 1
+      },
+      "sources": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "default": []
+      },
+      "project_slug": {
+       "type": "string"
+      },
+      "tags": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "source_app": {
+       "type": "string",
+       "minLength": 1
+      },
+      "idempotency_key": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "user_prompt",
+      "title",
+      "research_body",
+      "source_app",
+      "idempotency_key"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_ingest_session",
+    "description": "Scenario B: Idempotently ingest session turns onto shelf='saved' partitioned strictly by author_role, scrubbing secrets before disk write.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "session_id": {
+       "type": "string",
+       "minLength": 1
+      },
+      "source_app": {
+       "type": "string",
+       "minLength": 1
+      },
+      "project_slug": {
+       "type": "string"
+      },
+      "turns": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "turn_index": {
+          "type": "integer",
+          "minimum": 0
+         },
+         "author_role": {
+          "type": "string",
+          "enum": [
+           "self",
+           "ai",
+           "other"
+          ]
+         },
+         "content": {
+          "type": "string",
+          "minLength": 1
+         },
+         "occurred_at": {
+          "type": "string",
+          "minLength": 1
+         }
+        },
+        "required": [
+         "turn_index",
+         "author_role",
+         "content",
+         "occurred_at"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     "required": [
+      "session_id",
+      "source_app",
+      "turns"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_propose_engram",
+    "description": "Stage a new Engram Proposal for HITL owner approval (never mutates ledger directly).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "title": {
+       "type": "string",
+       "minLength": 1
+      },
+      "content": {
+       "type": "string",
+       "minLength": 1
+      },
+      "author_role": {
+       "type": "string",
+       "enum": [
+        "self",
+        "ai",
+        "other"
+       ]
+      },
+      "project_slug": {
+       "type": "string"
+      },
+      "tags": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "required": [
+      "title",
+      "content",
+      "author_role"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_propose_folio_update",
+    "description": "Stage a Living Folio update Proposal with verified inline citations for HITL owner approval.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "folio_id": {
+       "type": "string",
+       "minLength": 1
+      },
+      "sections": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "heading": {
+          "type": "string",
+          "minLength": 1
+         },
+         "author_scope": {
+          "type": "string",
+          "enum": [
+           "self",
+           "ai",
+           "mixed"
+          ]
+         },
+         "lines": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "text": {
+             "type": "string",
+             "minLength": 1
+            },
+            "citations": {
+             "type": "array",
+             "items": {
+              "type": "string",
+              "minLength": 1
+             },
+             "minItems": 1
+            }
+           },
+           "required": [
+            "text",
+            "citations"
+           ],
+           "additionalProperties": false
+          }
+         }
+        },
+        "required": [
+         "id",
+         "heading",
+         "author_scope",
+         "lines"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     "required": [
+      "folio_id",
+      "sections"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_list_proposals",
+    "description": "List staged HITL Proposals awaiting owner review.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "status": {
+       "type": "string",
+       "enum": [
+        "pending",
+        "approved",
+        "rejected"
+       ]
+      }
+     },
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   }
+  ]
  }
 }

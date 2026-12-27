@@ -10,7 +10,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 // First: it reads .env (HTTP only) before the catalog looks at the environment.
 import { servers } from "./src/packs";
-import { registerMemory } from "./src/memory/register";
+import { autoIngestRouteTurn, projectProfile, registerMemory } from "./src/memory/register";
 import { localRoute, noteRead, noteSearch, statsText } from "./src/learn";
 import { registerProxy } from "./src/proxy/register";
 import {
@@ -32,16 +32,28 @@ export function createServer({ local }: { local: boolean }) {
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
+  // ======== NETWORK-WIDE PROXY & LEARNING (OAuth-protected over HTTP, direct over stdio) ========
+  const proxyManager = registerProxy(server, servers);
+  const routerSessionId = `router_${Date.now()}`;
+  let routeTurnCounter = 0;
+
   const names = z.array(z.string().min(1).max(50)).max(20).optional();
   // Only local clients may name a folder, and only they are learned from.
   const asked = z.object({ task: z.string().min(1).max(4000), limit: z.number().int().min(1).max(10).optional(), stack: names, boost: names });
   server.registerTool("route_task", {
-    description: "Find all non-competing skills (and PC/REA bridge routes) that fit a task. Returns every relevant skill with the path to pass to read_skill, " +
+    description: "Find all non-competing skills (and PC/REA bridge + Cortex memory routes) that fit a task. Returns every relevant skill with the path to pass to read_skill, " +
       "plus category telemetry and alternatives. stack: technologies in use. boost: packs to favour." +
       (local ? " cwd: the project folder, so its stack and what was useful there count." : ""),
     inputSchema: local ? asked.extend({ cwd: z.string().min(1).max(1000).optional() }) : asked,
     annotations,
-  }, async ({ task, ...options }) => reply(localRoute(task, options)));
+  }, async ({ task, ...options }) => {
+    const output = localRoute(task, options);
+    const slug = local && "cwd" in options && typeof options.cwd === "string"
+      ? projectProfile(options.cwd)?.slug
+      : undefined;
+    autoIngestRouteTurn(proxyManager, routerSessionId, routeTurnCounter++, task, output, slug);
+    return reply(output);
+  });
 
   server.registerTool("fs_list", {
     description: "Browse the catalog: no path for sources and main skills; a source (all its skills), 'principles', a skill, or a folder in a skill.",
@@ -106,16 +118,14 @@ export function createServer({ local }: { local: boolean }) {
     { description: "A learning reference list", mimeType: markdown },
     async (uri, { id }) => ({ contents: [{ uri: uri.href, mimeType: markdown, text: readRef(String(id)) }] }),
   );
-  // ======== NETWORK-WIDE PROXY & LEARNING (OAuth-protected over HTTP, direct over stdio) ========
-  registerProxy(server, servers);
   server.registerTool("routing_stats", {
     description: "What skill routing has learned across your devices: top skills per project/category, learned and uncovered topics, event counts.",
     inputSchema: local ? z.object({ cwd: z.string().min(1).max(1000).optional() }) : z.object({}),
     annotations,
   }, async (args: { cwd?: string }) => reply(statsText(local ? args.cwd : undefined)));
-  // ======== LOCAL-ONLY MEMORY (reads host project folders via cwd) ========
+  // ======== UNIFIED MEMORY (routes through astral-cortex with graceful fallback) ========
   if (local) {
-    registerMemory(server);
+    registerMemory(server, proxyManager);
   }
   // ====================================================================================
   return server;

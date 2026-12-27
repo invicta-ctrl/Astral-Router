@@ -49,6 +49,7 @@ const CATEGORIES: [RegExp, string][] = [
   [/architecture|system design|domain model|schema/, "architecture"],
   [/\bpc\b|on my (pc|computer|machine)|local (file|repo|workspace|folder|git)|astral[- ]?bridge|handoff|pro[- ]?context/, "pc-bridge"],
   [/\brea\b|reverse engineer|ghidra|jadx|\bapk\b|decompile|disassembl|binary analysis/, "rea"],
+  [/save (this|research|memory|note)|research.{0,24}save|remember|recall|personal context|past chats?|previous (chat|session|conversation)|astral[- ]?cortex|folio|engram/, "memory"],
 ];
 
 const DELEGATE_RE = /\bsubagents?\b|parallel agents?|delegate|orchestrat|multi[- ]?agent|team of agents|wave/i;
@@ -311,14 +312,15 @@ export function route(task: string, options: RouteOptions = {}): Skill[] {
 export function routeText(task: string, options: RouteOptions = {}) {
   const { chosen, also, categories } = pick(task, options);
   const needsBridge = categories.includes("pc-bridge") || categories.includes("rea");
-  if (!chosen.length && !needsBridge) {
+  const needsCortex = categories.includes("memory");
+  if (!chosen.length && !needsBridge && !needsCortex) {
     return "No skill matches this task. Try search_longtail for niche topics, or browse with fs_list.";
   }
   const often = (s: Skill) => {
     const use = options.learned?.get(s.slug);
     return use?.here && use.strength >= OFTEN ? " - often used in this project" : "";
   };
-  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${chosen.map((s) => s.slug).join(", ") || "none"}${needsBridge ? " | bridge: astral-bridge" : ""}]`;
+  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${chosen.map((s) => s.slug).join(", ") || "none"}${needsBridge ? " | bridge: astral-bridge" : ""}${needsCortex ? " | memory: astral-cortex" : ""}]`;
   const blocks = [header, ...chosen.map((s) => [
     `${s.slug} (${s.source}, ${s.lines} lines)${often(s)}`,
     `  ${s.description.length > 200 ? s.description.slice(0, 197) + "..." : s.description}`,
@@ -340,6 +342,12 @@ export function routeText(task: string, options: RouteOptions = {}) {
     blocks.push(
       `Bridge route (astral-bridge):\n` +
       `  This task accesses your PC or REA. Use list_bundled_tools(server: "astral-bridge") and call_bundled_tool(server: "astral-bridge", tool: ..., args: ...) directly.`,
+    );
+  }
+  if (needsCortex) {
+    blocks.push(
+      `Memory route (astral-cortex):\n` +
+      `  Use astral-cortex via call_bundled_tool(server: "astral-cortex", tool: "cortex_save_research" | "cortex_search" | "cortex_ingest_session", args: ...) for explicit research saves (kept shelf), cross-chat recall, or session capture (saved shelf).`,
     );
   }
   if (also.length) blocks.push(`Also available: ${also.map((s) => s.slug).join(", ")}`);

@@ -128,9 +128,9 @@
     "astral-bridge": {
       "command": "bun",
       "args": [
-        "--env-file=D:/Download/Astral-Bridge/.env",
+        "--env-file=D:/Documents/Projects/Astral/bridge/.env",
         "run",
-        "D:/Download/Astral-Bridge/server.ts",
+        "D:/Documents/Projects/Astral/bridge/server.ts",
         "--root",
         "D:/Documents/Projects",
         "--allow-root",
@@ -142,9 +142,9 @@
         "--allow-root",
         "D:/Documents/HAU-USC Logistics Hub",
         "--allow-root",
-        "D:/Download/Astral-Bridge",
+        "D:/Documents/Projects/Astral/bridge",
         "--allow-root",
-        "D:/Download/MCPFS",
+        "D:/Documents/Projects/Astral/router",
         "--tool-mode",
         "full",
         "--write",
@@ -155,6 +155,14 @@
         "read"
       ],
       "description": "Access allowed local PC workspaces, git, bash, handoffs, pro context, and full fail-closed REA 7.0.0 reverse-engineering tools"
+    },
+    "astral-cortex": {
+      "command": "node",
+      "args": [
+        "D:/Documents/Projects/Astral/cortex/dist/src/cli.js",
+        "mcp"
+      ],
+      "description": "Astral Cortex local-first cryptographic memory engine: Two Shelves (kept/saved), Scenario A research save, Scenario B session ingest, zero-AI FTS5 search, Living Folios, and Memoria 3D Neural Spine IPC"
     }
   }
 }
