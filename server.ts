@@ -1,6 +1,6 @@
 // astral-router: read-only catalog of agent skills over stdio, or bearer/OAuth-authenticated HTTP with --http.
 // stdout belongs to the protocol: log with console.error only.
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import {
@@ -162,8 +162,13 @@ async function serveHttp() {
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
     if (!(await isLegacyRequest(request, undefined, { maxRequestBodySize }))) return modern.fetch(request);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    await remote().connect(transport);
-    return transport.handleRequest(request);
+    const server = remote();
+    await server.connect(transport);
+    try {
+      return await transport.handleRequest(request);
+    } finally {
+      void server.close().catch(() => undefined);
+    }
   }
 
   try {
@@ -171,18 +176,28 @@ async function serveHttp() {
       hostname: "127.0.0.1",
       port,
       maxRequestBodySize,
-      idleTimeout: 60, // must exceed the 15 s heartbeat of open MCP streams; the default of 10 cuts them off
+      idleTimeout: 120, // must exceed open MCP heartbeats and slow proxied tool calls
       development: false,
-      fetch(request) {
+      async fetch(request) {
+        const started = Date.now();
         const { pathname } = new URL(request.url);
-        if (pathname === "/health") return Response.json({ status: "ok", name: "astral-router" });
-        if (pathname === "/mcp") return mcp(request);
-        if (pathname === "/github-webhook" && hookSecret.length >= 32) {
-          return webhook(request, hookSecret, () => writeFileSync(join(HERE, "update.request"), ""));
+        try {
+          if (pathname === "/health") return Response.json({ status: "ok", name: "astral-router" });
+          if (pathname === "/mcp") return await mcp(request);
+          if (pathname === "/github-webhook" && hookSecret.length >= 32) {
+            return await webhook(request, hookSecret, () => writeFileSync(join(HERE, "update.request"), ""));
+          }
+          return (await oauth.handle(request)) ?? new Response("Not found", { status: 404 });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          appendFileSync(join(HERE, "http.log"), `${new Date().toISOString()} ${request.method} ${pathname} THROW ${Date.now() - started}ms ${msg}\n`);
+          return new Response("Internal error", { status: 500 });
         }
-        return oauth.handle(request) ?? new Response("Not found", { status: 404 });
       },
-      error: () => new Response("Internal error", { status: 500 }),
+      error(err) {
+        appendFileSync(join(HERE, "http.log"), `${new Date().toISOString()} SERVER_ERROR ${err?.message ?? String(err)}\n`);
+        return new Response("Internal error", { status: 500 });
+      },
     });
   } catch (error) {
     fail((error as { code?: string }).code === "EADDRINUSE" ? "the port is already in use" : String(error));
