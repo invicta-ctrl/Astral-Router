@@ -59,9 +59,16 @@ test.each([
   expect(first(task)[0]).toBe(slug);
 });
 
-test("one or two picks, alternatives, stack and boost", () => {
+test("non-competing multi-skill picks, bridge routing, alternatives, stack and boost", () => {
   expect(route("create a docx report").length).toBe(1);
-  expect(route("design a landing page").length).toBe(2);
+  // Competing design skills (taste-skill vs ui-ux-pro-max) must not both be loaded.
+  const landing = route("design a landing page").map((s) => s.slug);
+  expect(landing.length).toBe(1);
+  // Multi-part non-competing tasks can return >2 complementary skills without an artificial 2-skill cap.
+  const multi = route("debug flaky worker, run security audit, and create a docx report").map((s) => s.slug);
+  expect(multi.length).toBeGreaterThanOrEqual(3);
+  // PC / REA tasks automatically include the astral-bridge routing directive.
+  expect(routeText("inspect local repo on my pc and run rea binary analysis")).toContain("Bridge route (astral-bridge)");
   expect(routeText("debug flaky worker")).toMatch(/\nAlso available: [^\n]+, [^\n]+, [^\n]+$/);
   expect(first("add authentication to a fastapi endpoint")).toContain("ecc/fastapi-patterns");
   // "write unit tests" says nothing about a language: stack and boost break the tie.

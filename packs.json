@@ -94,6 +94,36 @@
       "command": "npx",
       "args": ["-y", "shadcn@4.24.1", "mcp"],
       "description": "Search and view shadcn/ui registry components and their add commands"
+    },
+    "astral-bridge": {
+      "command": "bun",
+      "args": [
+        "run",
+        "D:/Download/Astral-Bridge/server.ts",
+        "--root",
+        "D:/Documents/Projects",
+        "--allow-root",
+        "D:/Documents/Projects",
+        "--allow-root",
+        "D:/Documents/Codex",
+        "--allow-root",
+        "D:/Documents/Astral Knowledge Vault",
+        "--allow-root",
+        "D:/Documents/HAU-USC Logistics Hub",
+        "--allow-root",
+        "D:/Download/Astral-Bridge",
+        "--allow-root",
+        "D:/Download/MCPFS",
+        "--tool-mode",
+        "standard",
+        "--write",
+        "off",
+        "--bash",
+        "off",
+        "--codex-sessions",
+        "off"
+      ],
+      "description": "Access allowed local PC workspaces, inspect git diffs/files, handoffs, pro context, and fail-closed REA reverse-engineering tools"
     }
   }
 }

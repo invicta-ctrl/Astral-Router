@@ -36,12 +36,12 @@ export function createServer({ local }: { local: boolean }) {
   // Only local clients may name a folder, and only they are learned from.
   const asked = z.object({ task: z.string().min(1).max(4000), limit: z.number().int().min(1).max(10).optional(), stack: names, boost: names });
   server.registerTool("route_task", {
-    description: "Find the skills that fit a task. Returns the best one or two with the path to pass to read_skill, and " +
-      "the names of overlapping alternatives. stack: technologies in use. boost: packs to favour." +
+    description: "Find all non-competing skills (and PC/REA bridge routes) that fit a task. Returns every relevant skill with the path to pass to read_skill, " +
+      "plus category telemetry and alternatives. stack: technologies in use. boost: packs to favour." +
       (local ? " cwd: the project folder, so its stack and what was useful there count." : ""),
     inputSchema: local ? asked.extend({ cwd: z.string().min(1).max(1000).optional() }) : asked,
     annotations,
-  }, async ({ task, ...options }) => reply(local ? localRoute(task, options) : routeText(task, options)));
+  }, async ({ task, ...options }) => reply(localRoute(task, options)));
 
   server.registerTool("fs_list", {
     description: "Browse the catalog: no path for sources and main skills; a source (all its skills), 'principles', a skill, or a folder in a skill.",
@@ -59,7 +59,7 @@ export function createServer({ local }: { local: boolean }) {
     annotations,
   }, async ({ path, startLine, endLine }) => {
     const text = readSkill(path, startLine, endLine);
-    if (local) noteRead(path);
+    noteRead(path);
     return reply(text);
   });
 
@@ -74,7 +74,7 @@ export function createServer({ local }: { local: boolean }) {
     inputSchema: z.object({ query: z.string().min(1).max(200), limit: z.number().int().min(1).max(15).default(5) }),
     annotations,
   }, async ({ query, limit }) => {
-    if (local) noteSearch(query);
+    noteSearch(query);
     return reply(searchLongtail(query, limit));
   });
 
@@ -106,15 +106,16 @@ export function createServer({ local }: { local: boolean }) {
     { description: "A learning reference list", mimeType: markdown },
     async (uri, { id }) => ({ contents: [{ uri: uri.href, mimeType: markdown, text: readRef(String(id)) }] }),
   );
-  // ======== LOCAL-ONLY MODULES: register them here. Never reachable over HTTP. ========
+  // ======== NETWORK-WIDE PROXY & LEARNING (OAuth-protected over HTTP, direct over stdio) ========
+  registerProxy(server, servers);
+  server.registerTool("routing_stats", {
+    description: "What skill routing has learned across your devices: top skills per project/category, learned and uncovered topics, event counts.",
+    inputSchema: local ? z.object({ cwd: z.string().min(1).max(1000).optional() }) : z.object({}),
+    annotations,
+  }, async (args: { cwd?: string }) => reply(statsText(local ? args.cwd : undefined)));
+  // ======== LOCAL-ONLY MEMORY (reads host project folders via cwd) ========
   if (local) {
     registerMemory(server);
-    registerProxy(server, servers);
-    server.registerTool("routing_stats", {
-      description: "What skill routing has learned on this PC: top skills for the project, learned and uncovered topics, event counts.",
-      inputSchema: z.object({ cwd: z.string().min(1).max(1000).optional() }),
-      annotations,
-    }, async ({ cwd }) => reply(statsText(cwd)));
   }
   // ====================================================================================
   return server;

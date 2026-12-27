@@ -157,7 +157,7 @@ async function call(local: boolean, name: string, args: object) {
   return ((await response.json()) as any).result.content[0].text as string;
 }
 
-test("over HTTP nothing is recorded or applied; on this PC it is, and cwd names the project", async () => {
+test("network-wide learning works over authenticated HTTP and on this PC (where cwd names the project)", async () => {
   const dir = join(root, "My App");
   mkdirSync(join(dir, ".git"), { recursive: true });
   writeFileSync(join(dir, "package.json"), '{"dependencies":{"react":"1"}}');
@@ -166,18 +166,19 @@ test("over HTTP nothing is recorded or applied; on this PC it is, and cwd names 
   const events = () => rows().length;
   const n = events();
   const args = { task: TASK, limit: 2 };
-  expect(await call(false, "route_task", { ...args, cwd: dir })).toBe(routeText(TASK, { limit: 2 }));
+  // Over authenticated HTTP, cwd is ignored (not in schema) but network-wide route + read events are recorded.
+  await call(false, "route_task", { ...args, cwd: dir });
   await call(false, "read_skill", { path: "zorb-widget" });
   await call(false, "search_longtail", { query: "python" });
-  expect(events()).toBe(n);
+  expect(events()).toBe(n + 2);
 
   const local = await call(true, "route_task", { ...args, cwd: dir });
   expect(local).toContain("harvest-marmalade");
   expect(local).toContain("often used in this project");
-  expect(events()).toBe(n + 1);
+  expect(events()).toBe(n + 3);
   await call(true, "read_skill", { path: "zorb-widget" });
   await call(true, "read_skill", { path: "plinth-gadget/SKILL.md" });
-  expect(rows("kind = 'read' AND skills IN ('zorb-widget', 'plinth-gadget')").map((e) => e.project)).toEqual([app.slug, app.slug]);
+  expect(rows("kind = 'read' AND skills IN ('zorb-widget', 'plinth-gadget')").slice(-2).map((e) => e.project)).toEqual([app.slug, app.slug]);
   const stats = await call(true, "routing_stats", { cwd: dir });
   expect(stats).toContain(`Top skills in ${app.slug}:`);
   expect(stats).toContain("harvest-marmalade (6 uses");

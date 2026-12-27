@@ -2536,5 +2536,754 @@
     }
    }
   ]
+ },
+ "astral-bridge": {
+  "server": "Astral Bridge",
+  "version": "0.31.0",
+  "tools": [
+   {
+    "name": "astral",
+    "description": "Stable wrapper for advanced ChatGPT connector setups. Pass action plus args to call an already-registered Astral Bridge tool without changing the visible schema; it cannot call tools disabled by the c",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "description": "Action or registered tool name. Use list_actions to see what this server mode allows.",
+       "type": "string"
+      },
+      "args": {
+       "description": "Arguments for the selected action. Same shape as the wrapped Astral Bridge tool.",
+       "type": "object",
+       "propertyNames": {
+        "type": "string"
+       },
+       "additionalProperties": {}
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    }
+   },
+   {
+    "name": "server_config",
+    "description": "Show Astral Bridge server configuration, safety modes, limits, and blocked paths. Does not reveal auth tokens.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {},
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "astral_self_test",
+    "description": "Run one controlled, local-only Astral Bridge diagnostic. It checks modes, expected tools, workspace access, skills, git, safe bash policy, selected-only Pro context, and optional .ai-bridge write/edit",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "write_probe": {
+       "description": "Create/edit only .ai-bridge/astral-bridge-self-test.md. Default: true.",
+       "type": "boolean"
+      },
+      "bash_probe": {
+       "description": "Check bash policy with safe local commands only. Default: true.",
+       "type": "boolean"
+      },
+      "pro_context_probe": {
+       "description": "Build a selected-only Pro context bundle in memory without writing pro-context.md. Default: true.",
+       "type": "boolean"
+      },
+      "include_global_skills": {
+       "description": "Include user/plugin skill discovery in the inventory check. Default: true.",
+       "type": "boolean"
+      },
+      "max_skills": {
+       "description": "Maximum skills to inspect during the inventory check. Default: 40.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 120
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "load_skill",
+    "description": "Load the bounded SKILL.md body for a discovered workspace, user, or plugin skill by name. Does not accept arbitrary paths; use after open_current_workspace/open_workspace shows skill_inventory.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "name": {
+       "type": "string",
+       "description": "Exact skill name from skill_inventory or astral_inventory."
+      },
+      "source": {
+       "description": "Optional source override. Without it, the highest-precedence skill is loaded.",
+       "type": "string",
+       "enum": [
+        "workspace",
+        "user",
+        "plugin",
+        "other"
+       ]
+      },
+      "path": {
+       "description": "Optional exact sanitized path override for diagnostics or an explicitly selected suppressed duplicate.",
+       "type": "string"
+      },
+      "include_global_skills": {
+       "description": "Also scan installed user/plugin skills. Default: auto when source/path is not workspace.",
+       "type": "boolean"
+      },
+      "max_skills": {
+       "description": "Maximum skills to scan while resolving the requested skill. Default: 500.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 500
+      },
+      "max_bytes": {
+       "description": "Maximum bytes to return from SKILL.md. Default: 40000.",
+       "type": "integer",
+       "minimum": 1000,
+       "maximum": 100000
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "open_current_workspace",
+    "description": "Open and select the configured default workspace for this MCP session. Use this to return to the launch workspace after switching roots.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "include_tree": {
+       "description": "Include a compact file tree. Default: false for speed.",
+       "type": "boolean"
+      },
+      "max_depth": {
+       "description": "Tree depth when include_tree=true. Default: 2.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 8
+      },
+      "include_skills": {
+       "description": "Discover skills by name/description. Default: false for speed.",
+       "type": "boolean"
+      },
+      "include_global_skills": {
+       "description": "Also scan installed user/plugin skills when include_skills=true. Default: false.",
+       "type": "boolean"
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "open_workspace",
+    "description": "Open and select an allowed local project for this MCP session. Later tool calls may omit workspace_id to use this selection.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "root": {
+       "description": "Project directory to open. Omit to use ASTRAL_BRIDGE_ROOT/current working directory. Supports ~/ paths.",
+       "type": "string"
+      },
+      "path": {
+       "description": "Alias for root. Useful for clients that naturally send path instead of root.",
+       "type": "string"
+      },
+      "include_tree": {
+       "description": "Include a compact file tree. Default: true.",
+       "type": "boolean"
+      },
+      "max_depth": {
+       "description": "Tree depth. Default: 3.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 8
+      },
+      "max_files": {
+       "description": "Alias for maximum tree entries. Default: 500.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 3000
+      },
+      "include_skills": {
+       "description": "Discover skills by name/description. Default: false for speed.",
+       "type": "boolean"
+      },
+      "include_global_skills": {
+       "description": "Also scan installed user/plugin skills when include_skills=true. Default: false.",
+       "type": "boolean"
+      },
+      "bootstrap_context": {
+       "description": "Deprecated and ignored. Use handoff_to_agent to create .ai-bridge files.",
+       "type": "boolean"
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "inspect_workspace",
+    "description": "Build a bounded repository map with languages, project types, entrypoints, areas, symbols, relationships, and coverage warnings.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "path": {
+       "description": "Optional workspace-relative area to emphasize. Default: entire workspace.",
+       "type": "string"
+      },
+      "max_files": {
+       "description": "Maximum returned file records. Default: 300.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100000
+      },
+      "include_symbols": {
+       "description": "Include symbols in structured output. Default: true.",
+       "type": "boolean"
+      },
+      "include_relationships": {
+       "description": "Include relationships in structured output. Default: true.",
+       "type": "boolean"
+      },
+      "max_symbols": {
+       "description": "Maximum returned symbols. Analysis remains bounded by server config.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100000
+      },
+      "max_relationships": {
+       "description": "Maximum returned relationships. Analysis remains bounded by server config.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 250000
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "tree",
+    "description": "List files and directories inside the workspace, excluding blocked paths.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "path": {
+       "description": "Directory relative to workspace root. Default: .",
+       "type": "string"
+      },
+      "max_depth": {
+       "description": "Maximum depth. Default: 4.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 12
+      },
+      "include_hidden": {
+       "description": "Include dotfiles/dotfolders that are not blocked. Default: false.",
+       "type": "boolean"
+      },
+      "max_entries": {
+       "description": "Maximum entries. Default: 800.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 3000
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "search",
+    "description": "Use this for targeted verification or code lookup. Prefer one specific final search instead of repeated broad verification searches.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "query": {
+       "type": "string",
+       "description": "Text or regex to search for."
+      },
+      "regex": {
+       "description": "Treat query as a regular expression. Requires ripgrep. Default: false.",
+       "type": "boolean"
+      },
+      "path": {
+       "description": "Directory or file relative to workspace root. Default: .",
+       "type": "string"
+      },
+      "glob": {
+       "description": "Optional glob, for example src/**/*.ts.",
+       "type": "string"
+      },
+      "include_hidden": {
+       "description": "Include hidden files that are not blocked. Default: false.",
+       "type": "boolean"
+      },
+      "max_results": {
+       "description": "Maximum results. Default from config.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 2000
+      },
+      "intent": {
+       "description": "Optional structured search intent. Omit for legacy lexical behavior.",
+       "type": "string",
+       "enum": [
+        "auto",
+        "text",
+        "symbol",
+        "references",
+        "impact"
+       ]
+      },
+      "symbol": {
+       "description": "Optional symbol query. Uses repository analysis and overrides query text.",
+       "type": "string"
+      },
+      "include_tests": {
+       "description": "Include related tests in structured results. Default: false.",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "query"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "read",
+    "description": "Read a specific text file with line numbers. Avoid rereading files after write/edit/apply_patch unless exact final content is needed.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "path": {
+       "type": "string",
+       "description": "File path relative to workspace root."
+      },
+      "start_line": {
+       "description": "First line to read. Default: 1.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 9007199254740991
+      },
+      "end_line": {
+       "description": "Last line to read. Default: end of file.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 9007199254740991
+      },
+      "max_bytes": {
+       "description": "Maximum file bytes. Capped by server config.",
+       "type": "integer",
+       "minimum": 1000,
+       "maximum": 2000000
+      }
+     },
+     "required": [
+      "path"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "view_image",
+    "description": "Inspect a PNG, JPEG, GIF, or WebP image from the active workspace. Returns native MCP image content plus dimensions and SHA-256.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "path": {
+       "type": "string",
+       "description": "Image path relative to workspace root."
+      },
+      "max_bytes": {
+       "description": "Maximum image bytes. Default: at least 1 MB, capped at 2 MB.",
+       "type": "integer",
+       "minimum": 4096,
+       "maximum": 2000000
+      }
+     },
+     "required": [
+      "path"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "astral_info",
+    "description": "Return deterministic repository-native Astral runtime identity, selected workspace, active safety modes, and capability labels without environment or credential data.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "astral_resume",
+    "description": "Read and reconcile the latest durable local Astral recovery checkpoint for the selected workspace and return the smallest safe resume packet.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "run_id": {
+       "description": "Opaque run id. Omit to select the current run for this workspace.",
+       "type": "string",
+       "minLength": 10,
+       "maxLength": 128,
+       "pattern": "^[A-Za-z0-9_-]+$"
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "show_changes",
+    "description": "Summarize the current workspace changes in one review-oriented result with git status, diff stats, and optional diff. Use this instead of bash git status, bash git diff, git_status, or git_diff when r",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "path": {
+       "description": "Optional file path relative to workspace root.",
+       "type": "string"
+      },
+      "staged": {
+       "description": "Show staged diff. Default: false.",
+       "type": "boolean"
+      },
+      "include_diff": {
+       "description": "Include the unified diff. Default: true.",
+       "type": "boolean"
+      },
+      "since": {
+       "description": "Use last_shown to suppress unchanged repeated reviews. Default: last_shown.",
+       "type": "string",
+       "enum": [
+        "last_shown",
+        "workspace"
+       ]
+      },
+      "mark_reviewed": {
+       "description": "Update the last-shown review checkpoint after this call. Default: true.",
+       "type": "boolean"
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "read_handoff",
+    "description": "Read the shared .ai-bridge planning files used for ChatGPT-to-agent coordination.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "wait_for_handoff",
+    "description": "Read-only long-poll of the local handoff run state so ChatGPT can stay the planner/reviewer while a local executor runs. Reads .ai-bridge/handoff-run-state.json and returns the run status plus status/",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "plan_hash": {
+       "description": "Expected current-plan.md hash. If set, only a terminal run with this plan_hash counts as completed.",
+       "type": "string"
+      },
+      "since_iteration": {
+       "description": "Only treat a run with iteration greater than this as the awaited completion.",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "max_wait_seconds": {
+       "description": "Maximum seconds to long-poll before returning the current state. Default: 20.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 60
+      },
+      "poll_ms": {
+       "description": "Poll interval in milliseconds. Default: 1000.",
+       "type": "integer",
+       "minimum": 250,
+       "maximum": 5000
+      },
+      "include_diff": {
+       "description": "Include the implementation diff excerpt when completed. Default: true.",
+       "type": "boolean"
+      },
+      "include_log_excerpt": {
+       "description": "Include the tail of execution-log.jsonl when completed. Default: true.",
+       "type": "boolean"
+      },
+      "include_tests": {
+       "description": "Include the loop-tests.txt excerpt when completed. Default: true.",
+       "type": "boolean"
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "export_pro_context",
+    "description": "Create .ai-bridge/pro-context.md with repo tree, git state, selected files, and handoff context for high-context ChatGPT planning without live MCP tool calls.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "title": {
+       "description": "Markdown title for the context bundle.",
+       "type": "string"
+      },
+      "selected_paths": {
+       "description": "Specific workspace-relative files to include.",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "extra_globs": {
+       "description": "Additional workspace-relative glob patterns to include, for example src/**/*.ts.",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "include_important_files": {
+       "description": "Auto-include important root config/docs such as AGENTS.md, README.md, and package.json. Default: true.",
+       "type": "boolean"
+      },
+      "include_changed_files": {
+       "description": "Auto-include currently changed files from git status. Default: true.",
+       "type": "boolean"
+      },
+      "include_diff": {
+       "description": "Include the current git diff. Default: true.",
+       "type": "boolean"
+      },
+      "include_ai_bridge": {
+       "description": "Include existing .ai-bridge planning files. Default: true.",
+       "type": "boolean"
+      },
+      "max_depth": {
+       "description": "Repository tree depth. Default: 3.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 6
+      },
+      "max_files": {
+       "description": "Maximum file contents to include. Default: 24.",
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 80
+      },
+      "max_file_bytes": {
+       "description": "Maximum bytes per included file. Default: 60000.",
+       "type": "integer",
+       "minimum": 1000,
+       "maximum": 250000
+      },
+      "max_total_bytes": {
+       "description": "Maximum bytes in the generated bundle.",
+       "type": "integer",
+       "minimum": 20000,
+       "maximum": 2000000
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "handoff_to_agent",
+    "description": "Write .ai-bridge/current-plan.md for Codex, OpenCode, Pi, or another local implementation agent. This only creates handoff files; it does not execute local agent commands.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "workspace_id": {
+       "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
+       "type": "string"
+      },
+      "agent": {
+       "description": "Target agent id, for example codex, opencode, pi, or custom. Default: custom.",
+       "type": "string"
+      },
+      "agent_name": {
+       "description": "Human-readable agent name for custom agents.",
+       "type": "string"
+      },
+      "model": {
+       "description": "Optional model identifier to include in the handoff plan.",
+       "type": "string"
+      },
+      "title": {
+       "description": "Short task title.",
+       "type": "string"
+      },
+      "plan": {
+       "type": "string",
+       "description": "Detailed implementation plan for the local agent."
+      },
+      "append": {
+       "description": "Append to existing current-plan.md instead of overwriting. Default: false.",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "plan"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": false,
+     "idempotentHint": false,
+     "openWorldHint": false
+    }
+   }
+  ]
  }
 }

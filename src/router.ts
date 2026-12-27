@@ -28,6 +28,37 @@ const HINTS: [RegExp, string][] = [
 ];
 const PROSE = /caveman|cave[ -]?mode|terse[ -]prose/;
 
+const CATEGORIES: [RegExp, string][] = [
+  [/\bplan(ning)?\b|\bspec\b|roadmap|brainstorm|requirements|tickets|design doc/, "planning"],
+  [/research|investigat|compare|analy[sz]|survey|explore|what.?s working/, "research"],
+  [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace|diagnos/, "debugging"],
+  [/\btdd\b|test[- ]driven|unit tests?|\be2e\b|playwright|coverage/, "testing"],
+  [/\bui\b|\bux\b|front.?end|dashboard|landing page|web ?site|web ?page|accessib|a11y|css/, "design"],
+  [/secur|vulnerab|secrets?\b|authenticat|authoriz|oauth|owasp/, "security"],
+  [/code review|review.*(diff|\bpr\b|pull request)|bloat|tech(nical)? debt|refactor/, "review"],
+  [/\bship\b|deploy|release|open a pr\b|pull request/, "shipping"],
+  [/architecture|system design|domain model|schema/, "architecture"],
+  [/\bpc\b|on my (pc|computer|machine)|local (file|repo|workspace|folder|git)|astral[- ]?bridge|handoff|pro[- ]?context/, "pc-bridge"],
+  [/\brea\b|reverse engineer|ghidra|jadx|\bapk\b|decompile|disassembl|binary analysis/, "rea"],
+];
+
+// Competing skills that cover the same workflow: pick only the highest-scoring winner.
+const CONFLICT_GROUPS: string[][] = [
+  ["taste-skill", "ui-ux-pro-max"],
+  ["review", "ponytail-review", "caveman-review"],
+  ["systematic-debugging", "ecc/diagnosing-bugs"],
+  ["brainstorming", "office-hours"],
+  ["test-driven-development", "ecc/tdd"],
+  ["land-and-deploy", "gstack-ship"],
+];
+
+export function detectCategories(task: string): string[] {
+  const text = task.toLowerCase();
+  const out: string[] = [];
+  for (const [pattern, cat] of CATEGORIES) if (pattern.test(text)) out.push(cat);
+  return out;
+}
+
 const HINT = 8; // about two rare keywords: a skill that matches the task's own nouns can still beat an intent hint
 const PREFERRED = 1.15; // wins over a near-equal overlap
 const EXTRA = 2; // a stack or boost match
@@ -75,14 +106,16 @@ export function weight(word: string) {
 
 let longtail: Set<string> | undefined; // words in the long tail's skill names: topics no routed skill may cover
 
-/** The task's significant stemmed words, only ones the skill catalog already uses: safe to keep. */
+/** The task's significant stemmed words plus detected category tags: safe to keep. */
 export function taskWords(task: string) {
   refresh();
   stats();
   longtail ??= words([...aas.keys()].join(" "));
-  return [...askedWords(task.toLowerCase())]
+  const baseWords = [...askedWords(task.toLowerCase())]
     .filter((w) => w.length > 1 && !VERBS.has(w) && !/^\d+$/.test(w) && (df.has(w) || longtail!.has(w)))
-    .slice(0, 40);
+    .slice(0, 35);
+  const cats = detectCategories(task).map((c) => `cat:${c}`);
+  return [...new Set([...baseWords, ...cats])].slice(0, 40);
 }
 
 function learn(matches: Match[]) {
@@ -140,30 +173,43 @@ function rank(task: string, { stack = [], boost = [], learned }: RouteOptions) {
 
 const base = (s: Skill) => s.slug.slice(s.slug.lastIndexOf("/") + 1);
 
-/** The best skills (one, or two when the second is hinted or close, unless a limit is given) and alternatives. */
+function competes(a: Skill, b: Skill): boolean {
+  if (base(a) === base(b)) return true;
+  for (const group of CONFLICT_GROUPS) {
+    if (group.includes(a.slug) && group.includes(b.slug)) return true;
+  }
+  // High lexical overlap between two skills' descriptions means they solve the same sub-problem.
+  let shared = 0;
+  for (const w of a.words) if (b.words.has(w)) shared++;
+  const union = a.words.size + b.words.size - shared;
+  return union > 0 && shared / union >= 0.5;
+}
+
+/** Pick all distinct, non-competing skills that clear the relevance bar (no artificial 2-skill cap unless limit is set). */
 function pick(task: string, options: RouteOptions) {
   const ranked = rank(task, options);
   const chosen: Skill[] = [];
   const rest: Skill[] = [];
-  const max = options.limit ?? 2;
-  const repeats = (s: Skill) => options.limit === undefined && chosen.some((c) => base(c) === base(s));
+  const max = options.limit ?? Number.POSITIVE_INFINITY;
+  const conflicts = (s: Skill) => options.limit === undefined && chosen.some((c) => competes(c, s));
   const top = ranked.reduce((best, m) => Math.max(best, m.base), 0);
-  for (const { s, score, hinted } of ranked) {
-    const close = options.limit !== undefined || !chosen.length || hinted || score >= top * 0.75;
-    // Unless more were asked for, the same name from another pack is an alternative, not a second pick.
-    if (chosen.length < max && close && !repeats(s)) chosen.push(s);
+  for (const { s, score, hinted, spelled } of ranked) {
+    const close = options.limit !== undefined || !chosen.length || spelled || hinted || score >= Math.max(4, top * 0.65);
+    if (chosen.length < max && close && !conflicts(s)) chosen.push(s);
     else rest.push(s);
-    if (rest.length >= 20) break;
+    if (rest.length >= 25) break;
   }
-  // An often-used skill that did not make it takes the last slot, unless that one is spelled out or used as much.
-  const lift = ranked.filter((m) => m.use >= OFTEN && !chosen.includes(m.s) && !repeats(m.s)).sort((a, b) => b.use - a.use)[0];
-  if (lift) {
+  // Often-used non-competing skills for this project/category are lifted in automatically.
+  const lifts = ranked.filter((m) => m.use >= OFTEN && !chosen.includes(m.s) && !conflicts(m.s)).sort((a, b) => b.use - a.use);
+  for (const lift of lifts) {
+    if (conflicts(lift.s)) continue;
     const last = ranked.find((m) => m.s === chosen.at(-1));
     const full = chosen.length >= max;
     if (!full || (max > 1 && last && !last.spelled && last.use < lift.use)) {
       if (full) rest.unshift(chosen.pop()!);
       chosen.push(lift.s);
       if (rest.includes(lift.s)) rest.splice(rest.indexOf(lift.s), 1);
+      if (options.limit !== undefined) break;
     }
   }
   options.onPick?.(chosen);
@@ -177,18 +223,29 @@ export function route(task: string, options: RouteOptions = {}): Skill[] {
 }
 
 export function routeText(task: string, options: RouteOptions = {}) {
+  const categories = detectCategories(task);
   const { chosen, also } = pick(task, options);
-  if (!chosen.length) return "No skill matches this task. Try search_longtail for niche topics, or browse with fs_list.";
+  const needsBridge = categories.includes("pc-bridge") || categories.includes("rea");
+  if (!chosen.length && !needsBridge) {
+    return "No skill matches this task. Try search_longtail for niche topics, or browse with fs_list.";
+  }
   const often = (s: Skill) => {
     const use = options.learned?.get(s.slug);
     return use?.here && use.strength >= OFTEN ? " - often used in this project" : "";
   };
-  const blocks = chosen.map((s) => [
+  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${chosen.map((s) => s.slug).join(", ") || "none"}${needsBridge ? " | bridge: astral-bridge" : ""}]`;
+  const blocks = [header, ...chosen.map((s) => [
     `${s.slug} (${s.source}, ${s.lines} lines)${often(s)}`,
     `  ${s.description.length > 200 ? s.description.slice(0, 197) + "..." : s.description}`,
     `  SKILL_ROOT: ${s.root}`,
     `  read_skill path: ${s.slug}`,
-  ].join("\n"));
+  ].join("\n"))];
+  if (needsBridge) {
+    blocks.push(
+      `Bridge route (astral-bridge):\n` +
+      `  This task accesses your PC or REA. Use list_bundled_tools(server: "astral-bridge") and call_bundled_tool(server: "astral-bridge", tool: ..., args: ...) directly.`,
+    );
+  }
   if (also.length) blocks.push(`Also available: ${also.map((s) => s.slug).join(", ")}`);
   return blocks.join("\n\n");
 }
