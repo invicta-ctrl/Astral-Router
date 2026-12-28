@@ -215,10 +215,12 @@ function apply() {
       }
       if (!s.ours) {
         parsedClaude.hooks = parsedClaude.hooks && typeof parsedClaude.hooks === 'object' ? parsedClaude.hooks : {};
-        parsedClaude.hooks.SessionEnd = Array.isArray(parsedClaude.hooks.SessionEnd) ? parsedClaude.hooks.SessionEnd : [];
-        if (!hasIngestDetach(parsedClaude.hooks.SessionEnd)) {
-          parsedClaude.hooks.SessionEnd.push(claudeSessionEndHook());
-          mutated = true;
+        for (const ev of ['Stop', 'SubagentStop', 'SessionEnd']) {
+          parsedClaude.hooks[ev] = Array.isArray(parsedClaude.hooks[ev]) ? parsedClaude.hooks[ev] : [];
+          if (!hasIngestDetach(parsedClaude.hooks[ev])) {
+            parsedClaude.hooks[ev].push(claudeSessionEndHook());
+            mutated = true;
+          }
         }
       }
       if (mutated) {

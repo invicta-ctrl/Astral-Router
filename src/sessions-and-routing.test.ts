@@ -134,6 +134,18 @@ test("ingest-detach.js returns {} in <200ms and detached child receives temp-fil
       ? readdirSync(stateDir).filter((f) => f.startsWith("hook-"))
       : [];
     expect(remainingHookFiles).toEqual([]);
+
+    // Second immediate call for the same transcript/session is debounced (does not re-invoke stubCli)
+    rmSync(outMarker, { force: true });
+    const res2 = spawnSync("node", [script, "claude"], {
+      input: payload,
+      encoding: "utf8",
+      env: { ...process.env, ASTRAL_CORTEX_CLI: stubCli, ASTRAL_AI_SESSIONS_DIR: dir, ASTRAL_HOOK_DEBOUNCE_MS: "5000" },
+    });
+    expect(res2.status).toBe(0);
+    expect(res2.stdout.trim()).toBe("{}");
+    await Bun.sleep(150);
+    expect(existsSync(outMarker)).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -168,11 +180,15 @@ test("setup.mjs --undo surgically removes ingest-detach.js from modified ~/.gemi
   }
 });
 
-test("Zero-token / zero-billing guard: hooks are strictly type=command and ingest-detach.js makes zero LLM/network calls", () => {
+test("Zero-token / zero-billing guard: Stop, SubagentStop, SessionEnd hooks are strictly type=command and ingest-detach.js makes zero LLM/network calls", () => {
   const hooksJsonPath = resolve(import.meta.dir, "..", "plugin", "hooks", "hooks.json");
   const hooksJson = JSON.parse(readFileSync(hooksJsonPath, "utf8")) as {
     hooks: Record<string, Array<{ hooks?: Array<{ type?: string }> }>>;
   };
+
+  expect(hooksJson.hooks.Stop?.length).toBeGreaterThan(0);
+  expect(hooksJson.hooks.SubagentStop?.length).toBeGreaterThan(0);
+  expect(hooksJson.hooks.SessionEnd?.length).toBeGreaterThan(0);
 
   for (const [event, groups] of Object.entries(hooksJson.hooks)) {
     for (const group of groups) {

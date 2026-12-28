@@ -1,12 +1,15 @@
 // Zero-token detached session-ingest hook launcher for Claude Code, Gemini CLI, and Antigravity.
-// Reads stdin JSON (<=500ms), writes payload to a temp file (avoiding Windows stdin pipe races),
+// Reads stdin JSON (<=500ms), debounces rapid Stop+SessionEnd events per transcript (3s default),
+// writes payload to a temp file (avoiding Windows stdin pipe races),
 // spawns Cortex CLI detached & hidden with --file <tmp> --delete-file, prints {} to stdout, exits 0 in <50ms.
 const { spawn } = require('child_process');
-const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require('fs');
+const { createHash } = require('crypto');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } = require('fs');
 const { homedir, tmpdir } = require('os');
 const path = require('path');
 
 const source = (process.argv[2] || 'router').toLowerCase();
+const debounceMs = Number(process.env.ASTRAL_HOOK_DEBOUNCE_MS ?? 3000);
 
 function resolveStateDir() {
   return process.env.ASTRAL_AI_SESSIONS_DIR
@@ -42,6 +45,34 @@ function resolveCortexCli() {
     // ignore
   }
   return null;
+}
+
+function shouldDebounce(payload) {
+  if (!Number.isFinite(debounceMs) || debounceMs <= 0) return false;
+  let keyPart = source;
+  try {
+    const parsed = JSON.parse(payload);
+    if (parsed && typeof parsed === 'object') {
+      const id = parsed.transcript_path || parsed.transcriptPath || parsed.conversationId || parsed.session_id;
+      if (typeof id === 'string' && id.trim()) keyPart = `${source}:${id.trim().toLowerCase()}`;
+    }
+  } catch {
+    // non-JSON payload uses source-level key
+  }
+  const hash = createHash('sha256').update(keyPart).digest('hex').slice(0, 16);
+  const stampDir = path.join(resolveStateDir(), 'debounce');
+  const stampFile = path.join(stampDir, `${hash}.stamp`);
+  try {
+    if (existsSync(stampFile)) {
+      const age = Date.now() - statSync(stampFile).mtimeMs;
+      if (age >= 0 && age < debounceMs) return true;
+    }
+    mkdirSync(stampDir, { recursive: true });
+    writeFileSync(stampFile, `${Date.now()}\n`, 'utf8');
+  } catch {
+    // never block ingestion if debounce dir is unwritable
+  }
+  return false;
 }
 
 function writeTempPayload(payload) {
@@ -83,7 +114,7 @@ function readStdinBounded(timeoutMs = 500) {
   try {
     const payload = (await readStdinBounded(500)).trim();
     const cli = resolveCortexCli();
-    if (cli) {
+    if (cli && !shouldDebounce(payload)) {
       const tmpFile = writeTempPayload(payload);
       if (tmpFile) {
         const child = spawn(

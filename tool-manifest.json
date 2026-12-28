@@ -22691,6 +22691,9 @@
       "include_tools": {
        "type": "boolean"
       },
+      "include_subagents": {
+       "type": "boolean"
+      },
       "mode": {
        "type": "string",
        "enum": [

@@ -37,6 +37,20 @@ if (Test-Path -LiteralPath $named) {
 $client = New-Object System.Net.Sockets.TcpClient
 $busy = $true
 try { $client.Connect('127.0.0.1', $port) } catch { $busy = $false } finally { $client.Close() }
+if ($busy -and $Tunnel) {
+    # Self-heal: if server.ts is orphaned on $port without an active router cloudflared, recycle it instead of aborting into HTTP 530.
+    $tunnelAlive = Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*$PSScriptRoot\cloudflared-*.yml*" }
+    if (-not $tunnelAlive) {
+        Get-CimInstance Win32_Process -Filter "Name='bun.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like "*$PSScriptRoot\server.ts*--http*" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 1
+        $client2 = New-Object System.Net.Sockets.TcpClient
+        $busy = $true
+        try { $client2.Connect('127.0.0.1', $port) } catch { $busy = $false } finally { $client2.Close() }
+    }
+}
 if ($busy) { throw "Port $port already answers. Not starting and not tunnelling: stop that program or set ASTRAL_ROUTER_PORT." }
 
 $bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Source
@@ -103,8 +117,21 @@ while ($true) {
             $running = & git -C $PSScriptRoot rev-parse HEAD
             $request = Join-Path $PSScriptRoot 'update.request' # written by the server when GitHub reports a push
             $check = $true # once at start, for pushes made while this was offline
+            $lastHealth = Get-Date
+            $healthFails = 0
             while (-not $cloudflared.HasExited -and -not $server.HasExited -and -not $updated) {
                 Start-Sleep -Seconds 1
+                if (((Get-Date) - $lastHealth).TotalSeconds -ge 30) {
+                    $lastHealth = Get-Date
+                    try {
+                        $ok = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3).name -eq 'astral-router'
+                        if ($ok) { $healthFails = 0 } else { $healthFails++ }
+                    } catch { $healthFails++ }
+                    if ($healthFails -ge 3) {
+                        Log-Event "health check failed 3x on port=$port; recycling router"
+                        break
+                    }
+                }
                 # Only with a permanent address: a restart would give a quick tunnel a new one.
                 if ($publicHost -and ($check -or (Test-Path -LiteralPath $request))) {
                     $check = $false
