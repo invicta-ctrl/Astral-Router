@@ -15,8 +15,8 @@ async function hookInput(): Promise<{ cwd?: unknown; prompt?: unknown }> {
 
 async function route(prompt: string, cwd: string) {
   const text = prompt.trim();
-  // short replies ("yes, do that") and slash commands need no routing
-  if (text.length < 20 || text.split(/\s+/).length < 4 || text.startsWith("/")) return "";
+  // short replies ("yes do it") and slash commands need no routing
+  if (text.length < 12 || text.split(/\s+/).length < 3 || text.startsWith("/")) return "";
   // reports from subagents and background tasks arrive as prompts too, but nobody typed them
   if (/<(task-notification|agent-message|cross-session-message|ci-monitor-event|side-sessions-event)\b|\[SYSTEM NOTIFICATION/.test(text)) return "";
   const { registerProject } = await import("./memory/projects");
@@ -45,10 +45,10 @@ async function route(prompt: string, cwd: string) {
     // no router, no suggestion
   }
   const parts = [
-    slugs.length && `MANDATORY skills that fit: ${slugs.join(", ")} — call route_task (auto-loads primary skill) and read_skill BEFORE acting`,
+    slugs.length && `MANDATORY skills that fit: ${slugs.join(", ")} — call route_task BEFORE acting`,
     count && `${count > 20 ? "20+" : count} relevant stored note${count === 1 ? "" : "s"} (memory_search)`,
   ].filter(Boolean);
-  return parts.length ? `Astral Router: ${parts.join("; ")}.`.slice(0, 500) : "";
+  return parts.length ? `Astral Router: ${parts.join("; ")}.`.slice(0, 300) : "";
 }
 
 async function run() {

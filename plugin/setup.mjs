@@ -5,7 +5,7 @@
 // --gemini registers SessionEnd hook and generous session retention in ~/.gemini/settings.json.
 // --retention sets cleanupPeriodDays: 36500 (and SessionEnd fallback if plugin not enabled) in ~/.claude/settings.json.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -279,6 +279,19 @@ function apply() {
     renameSync(`${undoFile}.tmp`, undoFile);
   });
   for (const c of changes) console.log(`wrote: ${c.file}`);
+  // Sync latest hooks into any installed Claude Code plugin cache so Claude never runs stale cached hooks.
+  const cacheRoot = join(home, '.claude', 'plugins', 'cache', 'astral-router', 'astral-router');
+  if (existsSync(cacheRoot)) {
+    for (const ver of readdirSync(cacheRoot)) {
+      const targetHooks = join(cacheRoot, ver, 'hooks');
+      if (!existsSync(targetHooks)) continue;
+      for (const f of ['astral.js', 'ingest-detach.js', 'hooks.json']) {
+        const src = join(repo, 'plugin', 'hooks', f);
+        if (existsSync(src)) copyFileSync(src, join(targetHooks, f));
+      }
+      console.log(`synced plugin cache hooks: ${targetHooks}`);
+    }
+  }
   console.log(['', 'Now run, in this order:',
     `  claude plugin marketplace add "${join(repo, 'plugin')}"`,
     ...s.ponytail.map(id => `  claude plugin disable ${id}`),

@@ -20,7 +20,8 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/astral.js\" session-start",
-            "timeout": 8
+            "timeout": 10,
+            "statusMessage": "Loading Astral Router context..."
           }
         ]
       }
@@ -53,7 +54,8 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/astral.js\" route",
-            "timeout": 5
+            "timeout": 10,
+            "statusMessage": "Routing skills via Astral Router..."
           }
         ]
       }

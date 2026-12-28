@@ -33,7 +33,7 @@ try {
       // cwd is the repo, not the project: bun runs a bunfig.toml it finds in its working folder.
       const run = spawnSync('bun', [cli, command], {
         cwd: repo, input, stdio: [agy ? 'pipe' : 'inherit', 'pipe', 'ignore'], encoding: 'utf8',
-        timeout: command === 'route' ? 3000 : 5000, windowsHide: true,
+        timeout: command === 'route' ? 7500 : 8000, windowsHide: true,
       });
       if (run.status === 0) out = run.stdout;
     }
