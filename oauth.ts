@@ -108,7 +108,8 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
 
   // The GitHub device_code is a credential: it goes through the browser only encrypted, bound to this one request.
   const deviceKey = createHmac("sha256", token).update("astral-router github device v1").digest();
-  type Device = { d: string; u: string; exp: number };
+  type Device = { d: string; u: string; exp: number; iv?: number; next?: number };
+  const inFlightDevices = new Set<string>();
 
   function lock(device: Device, context: string) {
     const iv = randomBytes(12);
@@ -266,7 +267,9 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
         `<p>Enter this code only if you opened this page yourself. Never enter a code that someone sent you.</p>` +
         (status && `<p role="status">${status}</p>`) +
         form(`<input type="hidden" name="device" value="${escapeHtml(device)}">` +
-          `<button name="action" value="check">I have entered the code</button><button name="action" value="deny">Deny</button>`),
+          `<button name="action" value="check">I have entered the code</button>` +
+          `<button name="action" value="github">Get a new code</button>` +
+          `<button name="action" value="deny">Deny</button>`),
     );
     if (!posted) return start();
     const action = params.get("action");
@@ -278,20 +281,42 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
       const { device_code, user_code, expires_in } = answer;
       if (typeof device_code !== "string" || !device_code || typeof user_code !== "string" ||
         !/^[A-Z0-9-]{4,20}$/.test(user_code) || typeof expires_in !== "number" || !(expires_in > 0)) return noAnswer();
-      return codePage(user_code, lock({ d: device_code, u: user_code, exp: seconds() + Math.min(expires_in, 600) }, context));
+      const iv = Math.max(5, Number(answer.interval) || 5);
+      return codePage(user_code, lock({ d: device_code, u: user_code, exp: seconds() + Math.min(expires_in, 600), iv, next: seconds() + iv + 1 }, context));
     }
     if (action !== "check") return deny();
 
     const sealed = params.get("device") ?? "";
     const device = unlock(sealed, context);
     if (!device) return startAgain();
-    const answer = await askGitHub(GITHUB_TOKEN, {
-      method: "POST",
-      body: new URLSearchParams({ client_id: github.clientId, device_code: device.d, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }),
-    });
+    const iv = Math.max(5, device.iv ?? 5);
+    const remaining = Math.max(0, (device.next ?? 0) - seconds());
+    if (remaining > 0) {
+      return codePage(device.u, sealed, `Waiting ${remaining}s before checking GitHub (not sent to GitHub, so the cooldown did not increase).`);
+    }
+    const flightKey = sha256(device.d).toString("base64url");
+    if (inFlightDevices.has(flightKey)) {
+      return codePage(device.u, sealed, `Already checking GitHub. Wait ${iv + 1}s, then try again.`);
+    }
+    inFlightDevices.add(flightKey);
+    let answer: Record<string, unknown> | Response;
+    try {
+      answer = await askGitHub(GITHUB_TOKEN, {
+        method: "POST",
+        body: new URLSearchParams({ client_id: github.clientId, device_code: device.d, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }),
+      });
+    } finally {
+      inFlightDevices.delete(flightKey);
+    }
     if (answer instanceof Response) return answer;
-    if (answer.error === "authorization_pending" || answer.error === "slow_down") {
-      return codePage(device.u, sealed, "GitHub has not confirmed yet. Finish there, wait a few seconds, then try again.");
+    if (answer.error === "authorization_pending") {
+      const wait = iv + 1;
+      return codePage(device.u, lock({ ...device, iv, next: seconds() + wait }, context), "GitHub has not confirmed yet. Finish there, wait a few seconds, then try again.");
+    }
+    if (answer.error === "slow_down") {
+      const newIv = Math.max(iv + 5, Number(answer.interval) || iv + 5);
+      const wait = newIv + 1;
+      return codePage(device.u, lock({ ...device, iv: newIv, next: seconds() + wait }, context), `GitHub asked to slow down. Wait ${wait}s before trying again, or click "Get a new code".`);
     }
     if (answer.error === "access_denied") return deny();
     if (answer.error === "expired_token" || answer.error === "incorrect_device_code") return startAgain();

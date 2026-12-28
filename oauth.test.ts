@@ -325,16 +325,34 @@ test("GitHub mode: full flow for a public client, pending first, then success", 
   expect(raw).not.toContain(DEVICE_CODE);
   expect(raw).not.toContain("WDJB-MJHT");
 
-  for (const error of ["authorization_pending", "slow_down"]) {
-    gh.replies[TOKEN_URL] = { error };
-    const pending = await gh.check(params, code.device);
-    expect([pending.status, pending.device]).toEqual([200, code.device]);
-    expect(pending.html).toContain("GitHub has not confirmed yet.");
-    expect(pending.html).toContain("WDJB-MJHT");
-  }
+  // Clicking before the 6s initial cooldown MUST NOT call GitHub (prevents slow_down stacking).
+  const tooEarly = await gh.check(params, code.device);
+  expect(tooEarly.status).toBe(200);
+  expect(tooEarly.html).toContain("not sent to GitHub");
+  expect(gh.calls).toHaveLength(1);
 
+  clock += 6_000;
+  gh.replies[TOKEN_URL] = { error: "authorization_pending" };
+  const pending = await gh.check(params, code.device);
+  expect(pending.status).toBe(200);
+  expect(pending.html).toContain("GitHub has not confirmed yet.");
+  expect(pending.html).toContain("WDJB-MJHT");
+
+  clock += 6_000;
+  gh.replies[TOKEN_URL] = { error: "slow_down", interval: 10 };
+  const slowed = await gh.check(params, pending.device);
+  expect(slowed.status).toBe(200);
+  expect(slowed.html).toContain("GitHub asked to slow down");
+
+  // Early retry during slow_down cooldown does not hit GitHub or stack the timer.
+  clock += 5_000;
+  const held = await gh.check(params, slowed.device);
+  expect(held.html).toContain("not sent to GitHub");
+  expect(gh.calls).toHaveLength(3);
+
+  clock += 6_000;
   gh.replies[TOKEN_URL] = { access_token: GH_TOKEN };
-  const done = await gh.check(params, code.device);
+  const done = await gh.check(params, slowed.device);
   expect([done.status, done.to!.get("state")]).toEqual([303, "st&ate"]);
   const tokens = await body(form("/token", codeGrant(client_id, done.to!.get("code")!)));
   expect(mcp(tokens.access_token)).toBeUndefined();
@@ -358,6 +376,7 @@ test("GitHub mode: another account, a refusal and an expired code issue nothing"
   const { client_id } = await client("none");
   const params = authParams(client_id);
   const { device } = await gh.start(params);
+  clock += 6_000;
 
   gh.replies[USER_URL] = { id: 99999, login: "intruder" };
   const other = await gh.check(params, device);
@@ -399,11 +418,12 @@ test("GitHub mode: the encrypted value cannot be altered, moved or used late", a
     expect(response.html).toContain("Please start again.");
   }
   // base64 decoding skips stray characters, so what is echoed back must be escaped.
+  clock += 6_000;
   gh.replies[TOKEN_URL] = { error: "authorization_pending" };
-  expect((await gh.check(params, `${device}"><i>`)).html).not.toContain("<i>");
+  expect((await gh.check(params, `${device}"><!`)).html).not.toContain('"><!');
   expect(gh.calls).toHaveLength(2);
 
-  clock += 599_000;
+  clock += 593_000;
   expect((await gh.check(params, device)).status).toBe(200);
   clock += 2_000;
   expect((await gh.check(params, device)).status).toBe(400);
@@ -437,6 +457,7 @@ test("GitHub mode: at most 60 calls to GitHub in 10 minutes", async () => {
   const params = authParams(client_id);
   const { device } = await gh.start(params);
   for (let i = 1; i < 60; i++) expect((await gh.start(params)).status).toBe(200);
+  clock += 6_000;
   for (const response of [await gh.start(params), await gh.check(params, device)]) {
     expect(response.status).toBe(429);
     expect(response.html).toContain("Too many attempts, try again in a few minutes");
@@ -452,6 +473,7 @@ test("GitHub mode: GitHub down, answering with garbage, or misconfigured", async
   const { client_id } = await client("none");
   const params = authParams(client_id);
   const { device } = await gh.start(params);
+  clock += 6_000;
   const good = { ...gh.replies };
   const garbage = [
     new Error("internal-detail"), new Response("<html>internal-detail</html>"), Response.json(null), Response.json({}),
@@ -477,6 +499,7 @@ test("GitHub mode: GitHub down, answering with garbage, or misconfigured", async
     const atStart = await fresh.start(params);
     fresh.replies[DEVICE_URL] = good[DEVICE_URL];
     const started = await fresh.start(params);
+    clock += 6_000;
     fresh.replies[TOKEN_URL] = { error };
     for (const response of [atStart, await fresh.check(params, started.device)]) {
       expect(response.status).toBe(502);

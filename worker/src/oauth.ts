@@ -24,6 +24,14 @@ const GITHUB_DEVICE_PAGE = "https://github.com/login/device";
 const GITHUB_CALLS = 60;
 const GITHUB_WINDOW_MS = 10 * 60_000;
 const DEVICE_SECONDS = 900;
+const COUNTDOWN_SCRIPT =
+  `(()=>{const f=document.querySelector("form"),b=document.getElementById("chk");if(!f)return;let s=false;` +
+  `f.addEventListener("submit",e=>{if(s){e.preventDefault();return;}s=true;const t=e.submitter;` +
+  `if(t&&t.name){const h=document.createElement("input");h.type="hidden";h.name=t.name;h.value=t.value;f.appendChild(h);}` +
+  `f.querySelectorAll("button").forEach(x=>x.disabled=true);if(t===b)b.textContent="Checking GitHub\\u2026";});` +
+  `if(!b)return;let n=parseInt(b.dataset.wait||"0",10);if(!(n>0))return;const l=b.textContent;b.disabled=true;` +
+  `const tick=()=>{if(n<=0){b.disabled=false;b.textContent=l;return;}b.textContent="Wait "+n+"s\\u2026";n--;setTimeout(tick,1000);};tick();})();`;
+const COUNTDOWN_HASH = createHash("sha256").update(COUNTDOWN_SCRIPT).digest("base64");
 
 type Payload = {
   t: "client" | "code" | "access" | "refresh";
@@ -106,19 +114,22 @@ export function createWorkerOAuth(opts: {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }) {
   const { token, publicHost, resourceName, keyPrefix, tokenLabel, github, now = Date.now, fetch: send = globalThis.fetch } = opts;
-  const page = (body: string, status = 200) => new Response(
+  const page = (body: string, status = 200, withScript = false) => new Response(
     `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
       `<title>${escapeHtml(resourceName)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:28rem;margin:10vh auto;padding:0 1rem}` +
       `input{width:100%;font:inherit;padding:.5rem;margin:.5rem 0 1rem;box-sizing:border-box}` +
-      `button{font:inherit;padding:.5rem 1rem;margin-right:.5rem}.err{color:#b00}` +
-      `.code{font:700 1.6rem/1.4 ui-monospace,monospace;letter-spacing:.15em;text-align:center;padding:.75rem;background:#f4f4f5;border-radius:6px}</style>${body}`,
+      `button{font:inherit;padding:.5rem 1rem;margin-right:.5rem}button:disabled{opacity:.6;cursor:wait}.err{color:#b00}` +
+      `.code{font:700 1.6rem/1.4 ui-monospace,monospace;letter-spacing:.15em;text-align:center;padding:.75rem;background:#f4f4f5;border-radius:6px}</style>${body}` +
+      (withScript ? `<script>${COUNTDOWN_SCRIPT}</script>` : ""),
     {
       status,
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
         "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+        "Referrer-Policy": "no-referrer",
+        // No form-action: Chrome applies it to the 303 redirect after POST /authorize, which breaks OAuth sign-in.
+        "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${withScript ? ` script-src 'sha256-${COUNTDOWN_HASH}';` : ""} base-uri 'none'; frame-ancestors 'none'`,
       },
     },
   );
@@ -149,7 +160,8 @@ export function createWorkerOAuth(opts: {
   const getAesKey = () => (aesKeyPromise ??= crypto.subtle.importKey("raw", deviceKeyBytes, "AES-GCM", false, ["encrypt", "decrypt"]));
   const enc = new TextEncoder();
   const dec = new TextDecoder();
-  type Device = { d: string; u: string; exp: number };
+  type Device = { d: string; u: string; exp: number; iv?: number; next?: number };
+  const inFlightDevices = new Set<string>();
 
   async function lock(device: Device, context: string) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -301,11 +313,12 @@ export function createWorkerOAuth(opts: {
       .map(([n, v]) => `<input type="hidden" name="${n}" value="${escapeHtml(v!)}">`)
       .join("");
     const who = escapeHtml(client.name || new URL(redirectUri).hostname);
-    const view = (inner: string, alert = "", status = 200) => page(
+    const view = (inner: string, alert = "", status = 200, withScript = false) => page(
       `<h1>Connect to ${escapeHtml(resourceName)}</h1><p><strong>${who}</strong> wants to connect to ${escapeHtml(resourceName)}.</p>` +
         (alert ? `<p class="err">${alert}</p>` : "") +
         `<form method="post" action="/authorize">${hidden}${inner}</form>`,
       status,
+      withScript,
     );
 
     if (!github) {
@@ -329,13 +342,16 @@ export function createWorkerOAuth(opts: {
       alert ? 400 : 200,
     );
     const startAgain = () => start("That sign-in expired or could not be read. Please start again.");
-    const codePage = (userCode: string, device: string, status = "") => view(
+    const codePage = (userCode: string, device: string, status = "", waitSec = 0) => view(
       `<p>Open <a href="${GITHUB_DEVICE_PAGE}" target="_blank" rel="noreferrer noopener">${GITHUB_DEVICE_PAGE}</a> and enter this code:</p>` +
         `<p class="code">${escapeHtml(userCode)}</p>` +
         `<input type="hidden" name="device" value="${escapeHtml(device)}">` +
-        `<button name="action" value="check">I have entered the code</button>` +
+        `<button id="chk" name="action" value="check" data-wait="${Math.max(0, Math.ceil(waitSec))}">I have entered the code</button>` +
+        `<button name="action" value="github">Get a new code</button>` +
         `<button name="action" value="deny">Deny</button>`,
       status,
+      200,
+      true,
     );
     const context = JSON.stringify([origin, clientId, redirectUri, challenge, state ?? ""]);
 
@@ -348,38 +364,67 @@ export function createWorkerOAuth(opts: {
       const d = answer.device_code, u = answer.user_code, ttl = Number(answer.expires_in);
       if (typeof d !== "string" || !d || typeof u !== "string" || !u) return start("GitHub did not return a device code. Click Continue with GitHub to retry.");
       const exp = seconds() + Math.min(DEVICE_SECONDS, ttl > 0 ? ttl : DEVICE_SECONDS);
-      return codePage(u, await lock({ d, u, exp }, context));
+      const iv = Math.max(5, Number(answer.interval) || 5);
+      const next = seconds() + iv + 1;
+      return codePage(u, await lock({ d, u, exp, iv, next }, context), "", iv + 1);
     }
     if (action !== "check") return start();
 
     const sealed = params.get("device") ?? "";
     const device = await unlock(sealed, context);
     if (!device) return startAgain();
-    const answer = await askGitHub(GITHUB_TOKEN_URL, {
-      method: "POST",
-      body: new URLSearchParams({ client_id: github.clientId, device_code: device.d, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }),
-    });
+    const iv = Math.max(5, device.iv ?? 5);
+    const remaining = Math.max(0, (device.next ?? 0) - seconds());
+    if (remaining > 0) {
+      return codePage(
+        device.u,
+        sealed,
+        `Waiting ${remaining}s before checking GitHub (not sent to GitHub, so the cooldown did not increase).`,
+        remaining,
+      );
+    }
+    const flightKey = s256(device.d);
+    if (inFlightDevices.has(flightKey)) {
+      return codePage(device.u, sealed, `Already checking GitHub for code ${device.u}. Wait ${iv + 1}s, then click once if needed.`, iv + 1);
+    }
+    inFlightDevices.add(flightKey);
+    let answer: Record<string, unknown> | Response;
+    try {
+      answer = await askGitHub(GITHUB_TOKEN_URL, {
+        method: "POST",
+        body: new URLSearchParams({ client_id: github.clientId, device_code: device.d, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }),
+      });
+    } finally {
+      inFlightDevices.delete(flightKey);
+    }
     if (answer instanceof Response) {
       const msg = (await answer.text()).match(/<p class="err">([^<]+)<\/p>/)?.[1] ?? `HTTP ${answer.status}`;
-      return codePage(device.u, sealed, `Token check failed: ${msg} — click 'I have entered the code' to retry.`);
+      const nextSealed = await lock({ ...device, iv, next: seconds() + iv + 1 }, context);
+      return codePage(device.u, nextSealed, `Token check failed: ${msg} — wait ${iv + 1}s and click once to retry.`, iv + 1);
     }
     if (answer.error === "slow_down") {
-      const wait = typeof answer.interval === "number" && answer.interval > 0 ? answer.interval : 15;
-      return codePage(device.u, sealed, `GitHub asked to slow down polling. Wait ${wait} seconds, then click once.`);
+      const newIv = Math.max(iv + 5, Number(answer.interval) || iv + 5);
+      const wait = newIv + 1;
+      const nextSealed = await lock({ ...device, iv: newIv, next: seconds() + wait }, context);
+      return codePage(device.u, nextSealed, `GitHub asked to slow down. Wait ${wait}s (clicking early will not increase this timer), or click "Get a new code".`, wait);
     }
     if (answer.error === "authorization_pending") {
-      return codePage(device.u, sealed, `GitHub still reports this code (${device.u}) as pending. Enter it at github.com/login/device, wait 5 seconds, then click once.`);
+      const wait = iv + 1;
+      const nextSealed = await lock({ ...device, iv, next: seconds() + wait }, context);
+      return codePage(device.u, nextSealed, `GitHub still reports code ${device.u} as pending. Finish approving at github.com/login/device, then click when the timer finishes.`, wait);
     }
     if (answer.error === "access_denied") return deny();
     if (answer.error === "expired_token" || answer.error === "incorrect_device_code") return startAgain();
     if (typeof answer.access_token !== "string" || !answer.access_token) {
-      return codePage(device.u, sealed, `GitHub returned "${escapeHtml(String(answer.error ?? "no_access_token"))}". Wait 3 seconds and click again.`);
+      const wait = iv + 1;
+      const nextSealed = await lock({ ...device, iv, next: seconds() + wait }, context);
+      return codePage(device.u, nextSealed, `GitHub returned "${escapeHtml(String(answer.error ?? "no_access_token"))}". Wait ${wait}s or click "Get a new code".`, wait);
     }
 
     const user = await askGitHub(GITHUB_USER_URL, { headers: { Authorization: `Bearer ${answer.access_token}` } });
     if (user instanceof Response) {
       const msg = (await user.text()).match(/<p class="err">([^<]+)<\/p>/)?.[1] ?? `HTTP ${user.status}`;
-      return codePage(device.u, sealed, `GitHub user check failed: ${msg} — click 'I have entered the code' to retry.`);
+      return codePage(device.u, sealed, `GitHub user check failed: ${msg} — click "Get a new code" to retry.`, iv + 1);
     }
     if (typeof user.id !== "number") return noAnswer("missing_user_id");
     if (user.id !== github.userId) return problem("That GitHub account is not the owner of this server.", 403);
