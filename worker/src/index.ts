@@ -389,11 +389,13 @@ async function handleReadSkill(
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const token = env.ROUTER_TOKEN ?? "";
+    const token = (env.ROUTER_TOKEN ?? "").trim();
     if (token.length < 32) return new Response("Router Worker misconfigured: ROUTER_TOKEN required", { status: 500 });
 
-    const github = env.ROUTER_GITHUB_CLIENT_ID && env.ROUTER_GITHUB_USER_ID
-      ? { clientId: env.ROUTER_GITHUB_CLIENT_ID, userId: Number(env.ROUTER_GITHUB_USER_ID) }
+    const ghClient = (env.ROUTER_GITHUB_CLIENT_ID ?? "").trim();
+    const ghUser = Number((env.ROUTER_GITHUB_USER_ID ?? "").trim());
+    const github = ghClient && Number.isFinite(ghUser) && ghUser > 0
+      ? { clientId: ghClient, userId: ghUser }
       : undefined;
     const publicHost = env.ROUTER_PUBLIC_HOST || new URL(request.url).host;
     const oauth = createWorkerOAuth({

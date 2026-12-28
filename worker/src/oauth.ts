@@ -123,7 +123,8 @@ export function createWorkerOAuth(opts: {
     },
   );
   const problem = (message: string, status: number) => page(`<h1>${escapeHtml(resourceName)}</h1><p class="err">${message}</p>`, status);
-  const noAnswer = () => problem("GitHub did not answer. Please try again in a moment.", 502);
+  const noAnswer = (detail = "") =>
+    problem(`GitHub did not answer${detail ? ` (${escapeHtml(detail)})` : ""}. Please click Back or try again in a moment.`, 502);
 
   const key = createHmac("sha256", token).update(`${keyPrefix} oauth v1`).digest();
   const mac = (s: string) => createHmac("sha256", key).update(s).digest("base64url");
@@ -184,21 +185,49 @@ export function createWorkerOAuth(opts: {
     while (calls.length && calls[0]! <= now() - GITHUB_WINDOW_MS) calls.shift();
     if (calls.length >= GITHUB_CALLS) return problem("Too many attempts, try again in a few minutes.", 429);
     calls.push(now());
-    try {
-      const response = await send(url, {
-        ...init,
-        headers: { Accept: "application/json", "User-Agent": keyPrefix, ...init.headers },
-        redirect: "manual",
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.status >= 300 && response.status < 400) return noAnswer();
-      const answer = await response.json() as Record<string, unknown>;
-      if (answer.error === "device_flow_disabled") return problem("Turn on &quot;Enable Device Flow&quot; in your GitHub OAuth app.", 502);
-      if (answer.error === "incorrect_client_credentials") return problem("Check GitHub client ID secret.", 502);
-      return response.ok || typeof answer.error === "string" ? answer : noAnswer();
-    } catch {
-      return noAnswer();
+    let lastDetail = "network_error";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await send(url, {
+          ...init,
+          headers: { Accept: "application/json", "User-Agent": keyPrefix, ...init.headers },
+          redirect: "manual",
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (response.status >= 300 && response.status < 400) {
+          lastDetail = `redirect_${response.status}`;
+          continue;
+        }
+        const rawText = await response.text();
+        let answer: Record<string, unknown>;
+        try {
+          answer = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          lastDetail = `non_json_http_${response.status}`;
+          if (attempt === 0 && (response.status >= 500 || response.status === 429)) {
+            await new Promise((r) => setTimeout(r, 800));
+            continue;
+          }
+          return noAnswer(lastDetail);
+        }
+        if (answer.error === "device_flow_disabled") return problem("Turn on &quot;Enable Device Flow&quot; in your GitHub OAuth app.", 502);
+        if (answer.error === "incorrect_client_credentials") return problem("Check GitHub client ID secret.", 502);
+        if (response.ok || typeof answer.error === "string") return answer;
+        lastDetail = `http_${response.status}`;
+        if (attempt === 0 && (response.status >= 500 || response.status === 429)) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        return noAnswer(lastDetail);
+      } catch (err) {
+        lastDetail = err instanceof Error ? err.name : "fetch_error";
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+      }
     }
+    return noAnswer(lastDetail);
   }
 
   function originOf(request: Request) {
@@ -317,7 +346,7 @@ export function createWorkerOAuth(opts: {
       const answer = await askGitHub(GITHUB_DEVICE_URL, { method: "POST", body: new URLSearchParams({ client_id: github.clientId }) });
       if (answer instanceof Response) return answer;
       const d = answer.device_code, u = answer.user_code, ttl = Number(answer.expires_in);
-      if (typeof d !== "string" || !d || typeof u !== "string" || !u) return noAnswer();
+      if (typeof d !== "string" || !d || typeof u !== "string" || !u) return start("GitHub did not return a device code. Click Continue with GitHub to retry.");
       const exp = seconds() + Math.min(DEVICE_SECONDS, ttl > 0 ? ttl : DEVICE_SECONDS);
       return codePage(u, await lock({ d, u, exp }, context));
     }
@@ -330,7 +359,10 @@ export function createWorkerOAuth(opts: {
       method: "POST",
       body: new URLSearchParams({ client_id: github.clientId, device_code: device.d, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }),
     });
-    if (answer instanceof Response) return answer;
+    if (answer instanceof Response) {
+      const msg = (await answer.text()).match(/<p class="err">([^<]+)<\/p>/)?.[1] ?? `HTTP ${answer.status}`;
+      return codePage(device.u, sealed, `Token check failed: ${msg} — click 'I have entered the code' to retry.`);
+    }
     if (answer.error === "slow_down") {
       const wait = typeof answer.interval === "number" && answer.interval > 0 ? answer.interval : 15;
       return codePage(device.u, sealed, `GitHub asked to slow down polling. Wait ${wait} seconds, then click once.`);
@@ -340,11 +372,16 @@ export function createWorkerOAuth(opts: {
     }
     if (answer.error === "access_denied") return deny();
     if (answer.error === "expired_token" || answer.error === "incorrect_device_code") return startAgain();
-    if (typeof answer.access_token !== "string" || !answer.access_token) return noAnswer();
+    if (typeof answer.access_token !== "string" || !answer.access_token) {
+      return codePage(device.u, sealed, `GitHub returned "${escapeHtml(String(answer.error ?? "no_access_token"))}". Wait 3 seconds and click again.`);
+    }
 
     const user = await askGitHub(GITHUB_USER_URL, { headers: { Authorization: `Bearer ${answer.access_token}` } });
-    if (user instanceof Response) return user;
-    if (typeof user.id !== "number") return noAnswer();
+    if (user instanceof Response) {
+      const msg = (await user.text()).match(/<p class="err">([^<]+)<\/p>/)?.[1] ?? `HTTP ${user.status}`;
+      return codePage(device.u, sealed, `GitHub user check failed: ${msg} — click 'I have entered the code' to retry.`);
+    }
+    if (typeof user.id !== "number") return noAnswer("missing_user_id");
     if (user.id !== github.userId) return problem("That GitHub account is not the owner of this server.", 403);
     return approve();
   }
