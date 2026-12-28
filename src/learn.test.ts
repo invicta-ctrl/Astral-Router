@@ -9,7 +9,7 @@ import { run } from "../scripts/add";
 import { createServer } from "../server";
 import { aas, readSkill, skills, words } from "./catalog";
 import {
-  adjustments, forget, learnedRoute, localRoute, MAX_EVENTS, noteRead, noteSearch, rebuild, rebuildIfDue, recordRead, recordRoute,
+  adjustments, forget, learnedRoute, localRoute, MAX_EVENTS, noteRead, noteSearch, partners, rebuild, rebuildIfDue, recordRead, recordRoute,
   remoteRead, remoteRoute, remoteSearch, statsText,
 } from "./learn";
 import { closeDb, db, MIGRATIONS } from "./memory/db";
@@ -417,3 +417,44 @@ function readable(id: string) {
     return false;
   }
 }
+
+test("skills opened together in three sittings are offered together, and fade", () => {
+  const sit = (day: number, ...slugs: string[]) => slugs.forEach((slug, i) => recordRead(slug, A, [], T0 + day * DAY + i * 60_000));
+  sit(0, "zorb-widget", "harvest-marmalade");
+  sit(1, "harvest-marmalade", "zorb-widget");
+  expect(partners(T0 + 2 * DAY).size).toBe(0); // twice is chance
+  sit(2, "zorb-widget", "harvest-marmalade");
+  recordRead("plinth-gadget", A, [], T0 + 2 * DAY + HOUR); // another sitting
+  recordRead("plinth-gadget", B, [], T0 + 2 * DAY + 90_000); // another project
+  const now = T0 + 2 * DAY + 2 * HOUR;
+  expect(partners(now).get("zorb-widget")).toEqual(["harvest-marmalade"]);
+  expect(partners(now).get("harvest-marmalade")).toEqual(["zorb-widget"]);
+  expect(partners(now).has("plinth-gadget")).toBe(false);
+  expect(partners(now + 60 * DAY).size).toBe(0);
+
+  // Offered beside the picks: never a pick itself, and the picks stay as they were.
+  const without = route(TASK), tied = new Map([["zorb-widget", ["harvest-marmalade", "no-longer-installed"]]]);
+  expect(route(TASK, { partners: tied }).map((s) => s.slug)).toEqual(without.map((s) => s.slug));
+  expect(routeText("zorb-widget", { partners: tied })).toMatch(/Also available: harvest-marmalade/);
+});
+
+test("ties are worked out quickly from a full log", () => {
+  const add = db().query("INSERT INTO events (kind, project, stack, words, skills, at) VALUES ('read', 'a', '', '', ?, ?)");
+  db().transaction(() => { for (let i = 0; i < 5000; i++) add.run(`s${(i * 7) % 40}`, T0 + i * 5 * 60_000); })();
+  const from = performance.now();
+  partners(T0 + 5000 * 5 * 60_000);
+  const took = performance.now() - from;
+  console.log(`ties from 3,000 reads: ${took.toFixed(1)} ms`);
+  expect(took).toBeLessThan(100);
+});
+
+test("words that go uncovered together are one gap, not several", () => {
+  const ask = (words: string[], times: number) => { for (let i = 0; i < times; i++) recordRoute(words, A, [], "tool", T0 + i); };
+  ask(["zorbflux", "vexillum", "marmalad"], 3);
+  ask(["gasket"], 2);
+  const text = statsText(undefined, T0 + HOUR, A);
+  const line = text.split("\n").find((l) => l.includes("zorbflux"))!;
+  expect(line).toContain("vexillum");
+  expect(line).toContain("marmalad");
+  expect(text.split("\n").filter((l) => /zorbflux|vexillum|marmalad/.test(l))).toHaveLength(1);
+});

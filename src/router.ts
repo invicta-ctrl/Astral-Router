@@ -172,6 +172,8 @@ export type RouteOptions = {
   limit?: number;
   /** Only skills with a score this good, and none far behind the best: for suggestions nobody asked for. */
   atLeast?: number; stack?: string[]; boost?: string[];
+  /** Skills opened together again and again: offered beside the picks, never picked for it. */
+  partners?: Map<string, string[]>;
   learned?: Map<string, Learned>; onPick?: (chosen: Skill[]) => void;
 };
 type Match = { s: Skill; score: number; base: number; use: number; spelled: boolean; hinted: boolean };
@@ -351,7 +353,9 @@ function pick(task: string, options: RouteOptions) {
   }
   options.onPick?.(chosen);
   const twins = rest.filter((r) => chosen.some((c) => base(c) === base(r)));
-  const also = [...new Set([...twins, ...rest])].slice(0, 3);
+  const tied = chosen.flatMap((c) => options.partners?.get(c.slug) ?? []).flatMap((slug) => skills.get(slug) ?? [])
+    .filter((s) => !s.explicit && !chosen.includes(s) && !chosen.some((c) => competes(c, s))).slice(0, 2);
+  const also = [...new Set([...tied, ...twins, ...rest])].slice(0, 3);
   return { chosen, also, categories };
 }
 
