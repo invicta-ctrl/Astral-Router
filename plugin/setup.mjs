@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
-// bun plugin/setup.mjs [--check | --apply | --undo] [--antigravity] [--home <dir>]
+// bun plugin/setup.mjs [--check | --apply | --undo] [--antigravity] [--gemini] [--retention] [--home <dir>]
 // --check (default) only reports. --apply backs up each file it changes as <file>.bak-<time>. --undo reverses --apply.
-// --antigravity makes --apply also register the two router hooks in ~/.gemini/config/hooks.json.
+// --antigravity registers SessionStart, PreInvocation, and Stop hooks in ~/.gemini/config/hooks.json.
+// --gemini registers SessionEnd hook and generous session retention in ~/.gemini/settings.json.
+// --retention sets cleanupPeriodDays: 36500 (and SessionEnd fallback if plugin not enabled) in ~/.claude/settings.json.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -10,9 +12,9 @@ import { dirname, join, resolve } from 'node:path';
 const args = process.argv.slice(2);
 const homeArg = args.includes('--home') ? args[args.indexOf('--home') + 1] : undefined;
 if (args.includes('--home') && !homeArg) throw new Error('--home needs a folder');
-const unknown = args.filter(a => !['--check', '--apply', '--undo', '--antigravity', '--home', homeArg].includes(a));
+const unknown = args.filter(a => !['--check', '--apply', '--undo', '--antigravity', '--gemini', '--retention', '--home', homeArg].includes(a));
 if (unknown.length || (args.includes('--apply') && args.includes('--undo'))) {
-  throw new Error('usage: setup.mjs [--check | --apply | --undo] [--antigravity] [--home <dir>]');
+  throw new Error('usage: setup.mjs [--check | --apply | --undo] [--antigravity] [--gemini] [--retention] [--home <dir>]');
 }
 const home = resolve(homeArg ?? homedir());
 const repo = resolve(import.meta.dirname, '..');
@@ -21,6 +23,7 @@ const settingsFile = join(claude, 'settings.json');
 const homeFile = join(home, '.config', 'astral-router', 'home');
 const undoFile = join(home, '.config', 'astral-router', 'undo.json');
 const agyFile = join(home, '.gemini', 'config', 'hooks.json');
+const geminiSettingsFile = join(home, '.gemini', 'settings.json');
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 
 const read = f => (existsSync(f) ? readFileSync(f, 'utf8') : null);
@@ -93,13 +96,29 @@ function addRoute(text, groups) {
   }
   return text;
 }
+const quoteIfNeeded = (p) => (/[\s&()^]/.test(p) ? `"${p}"` : p);
+const detachCmd = (source) => {
+  const script = quoteIfNeeded(join(repo, 'plugin', 'hooks', 'ingest-detach.js').replaceAll('\\', '/'));
+  return `node ${script} ${source}`;
+};
 const agyHooks = () => {
   // Antigravity runs this through cmd /c: quote only when the path needs it.
-  let script = join(repo, 'plugin', 'hooks', 'astral.js').replaceAll('\\', '/');
-  if (/[\s&()^]/.test(script)) script = `"${script}"`;
+  const script = quoteIfNeeded(join(repo, 'plugin', 'hooks', 'astral.js').replaceAll('\\', '/'));
   const run = (command, timeout) => [{ type: 'command', command: `node ${script} ${command} antigravity`, timeout }];
-  return { SessionStart: run('session-start', 8), PreInvocation: run('route', 5) };
+  return {
+    SessionStart: run('session-start', 8),
+    PreInvocation: run('route', 5),
+    Stop: [{ type: 'command', command: detachCmd('antigravity'), timeout: 2 }],
+  };
 };
+const geminiSessionEndHook = () => ({
+  hooks: [{ type: 'command', command: detachCmd('gemini'), timeout: 2 }],
+});
+const claudeSessionEndHook = () => ({
+  hooks: [{ type: 'command', command: detachCmd('claude'), timeout: 2 }],
+});
+const hasIngestDetach = (groups) =>
+  Array.isArray(groups) && groups.some(g => Array.isArray(g?.hooks) && g.hooks.some(h => /ingest-detach\.js/.test(String(h?.command ?? ''))));
 
 function state() {
   const text = read(settingsFile);
@@ -121,17 +140,23 @@ function check() {
   const s = state();
   const current = read(homeFile)?.trim();
   const agy = read(agyFile);
+  const agyObj = agy !== null ? parse(agy, agyFile)['astral-router'] : null;
+  const gem = read(geminiSettingsFile);
+  const gemObj = gem !== null ? parse(gem, geminiSettingsFile) : null;
   const lines = [
     `repo: ${repo}${existsSync(join(repo, 'src', 'cli.ts')) ? '' : '  (WARNING: src/cli.ts is missing, our hooks will stay silent)'}`,
     `home file: ${current === undefined ? 'missing, --apply writes it' : current === repo ? 'ok' : `points to ${current}, --apply changes it`}`,
     s.text === null ? `${settingsFile}: not found` : `astral.cmd route hook: ${s.route ? 'present, --apply removes that one entry' : 'absent'}`,
+    `claude cleanupPeriodDays: ${s.settings.cleanupPeriodDays ?? 'unset (--apply --retention sets 36500)'}`,
+    `claude SessionEnd hook: ${s.ours ? 'via astral-router plugin' : hasIngestDetach(s.settings.hooks?.SessionEnd) ? 'registered directly' : 'not registered'}`,
     `astral-router plugin: ${s.ours ? 'enabled' : 'not enabled'}`,
     s.ponytail.length
       ? `WARNING: ${s.ponytail.join(', ')} is enabled. With this plugin every Ponytail hook runs twice. Disable it: ${s.ponytail.map(id => `claude plugin disable ${id}`).join('; ')}`
       : `ponytail plugin: not enabled in user settings${s.ponytailInstalled.length ? ` (installed: ${s.ponytailInstalled.join(', ')})` : ''}`,
     s.directHooks && `WARNING: ${settingsFile} runs Ponytail scripts itself; remove those hooks or they run twice.`,
     s.options.length && `ponytail@ponytail has options set (${s.options.join(', ')}): enter them again with claude plugin configure astral-router@astral-router`,
-    `antigravity hooks: ${agy !== null && parse(agy, agyFile)['astral-router'] ? 'registered' : 'not registered (--apply --antigravity adds them)'}`,
+    `antigravity hooks: ${agyObj ? (agyObj.Stop ? 'registered (SessionStart, PreInvocation, Stop)' : 'registered (missing Stop; --apply --antigravity adds Stop)') : 'not registered (--apply --antigravity adds them)'}`,
+    `gemini hooks: ${gemObj && hasIngestDetach(gemObj.hooks?.SessionEnd) ? 'registered (SessionEnd)' : 'not registered (--apply --gemini adds SessionEnd + retention)'}`,
   ];
   console.log(lines.filter(Boolean).join('\n'));
 }
@@ -180,14 +205,60 @@ function apply() {
   if (s.text !== null) {
     const settings = removeRoute(s.text);
     removed = settings.removed;
-    plan(settingsFile, s.text, settings.text);
+    let nextClaudeText = settings.text;
+    if (args.includes('--retention')) {
+      const parsedClaude = parse(nextClaudeText, settingsFile);
+      let mutated = false;
+      if (parsedClaude.cleanupPeriodDays !== 36500) {
+        parsedClaude.cleanupPeriodDays = 36500;
+        mutated = true;
+      }
+      if (!s.ours) {
+        parsedClaude.hooks = parsedClaude.hooks && typeof parsedClaude.hooks === 'object' ? parsedClaude.hooks : {};
+        parsedClaude.hooks.SessionEnd = Array.isArray(parsedClaude.hooks.SessionEnd) ? parsedClaude.hooks.SessionEnd : [];
+        if (!hasIngestDetach(parsedClaude.hooks.SessionEnd)) {
+          parsedClaude.hooks.SessionEnd.push(claudeSessionEndHook());
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        nextClaudeText = JSON.stringify(parsedClaude, null, 2) + '\n';
+      }
+    }
+    plan(settingsFile, s.text, nextClaudeText);
   }
   if (args.includes('--antigravity')) {
     const old = read(agyFile), base = old ?? '{}\n';
-    if (!parse(base, agyFile)['astral-router']) {
-      const next = add(base, spans(base), `"astral-router":${JSON.stringify(agyHooks())}`);
+    const parsedAgy = parse(base, agyFile);
+    const desired = agyHooks();
+    if (!parsedAgy['astral-router']) {
+      const next = add(base, spans(base), `"astral-router":${JSON.stringify(desired)}`);
       parse(next, agyFile);
       plan(agyFile, old, next);
+    } else if (!parsedAgy['astral-router'].Stop) {
+      parsedAgy['astral-router'] = { ...parsedAgy['astral-router'], Stop: desired.Stop };
+      const next = JSON.stringify(parsedAgy, null, 2) + '\n';
+      plan(agyFile, old, next);
+    }
+  }
+  if (args.includes('--gemini')) {
+    const old = read(geminiSettingsFile), base = old ?? '{}\n';
+    const parsedGem = parse(base, geminiSettingsFile);
+    let mutated = false;
+    parsedGem.hooks = parsedGem.hooks && typeof parsedGem.hooks === 'object' ? parsedGem.hooks : {};
+    parsedGem.hooks.SessionEnd = Array.isArray(parsedGem.hooks.SessionEnd) ? parsedGem.hooks.SessionEnd : [];
+    if (!hasIngestDetach(parsedGem.hooks.SessionEnd)) {
+      parsedGem.hooks.SessionEnd.push(geminiSessionEndHook());
+      mutated = true;
+    }
+    parsedGem.general = parsedGem.general && typeof parsedGem.general === 'object' ? parsedGem.general : {};
+    const curRet = parsedGem.general.sessionRetention;
+    if (!curRet || curRet.maxAge !== '36500d' || curRet.enabled !== true) {
+      parsedGem.general.sessionRetention = { enabled: true, maxAge: '36500d', maxCount: 10000 };
+      mutated = true;
+    }
+    if (mutated) {
+      plan(geminiSettingsFile, old, JSON.stringify(parsedGem, null, 2) + '\n');
     }
   }
   plan(homeFile, read(homeFile), repo + '\n');

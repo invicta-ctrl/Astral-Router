@@ -1,5 +1,7 @@
 // Task routing: facet-aware scoring, complementary synergy chains, conflict suppression, and subagent role delegation.
 import { aas, refresh, type Skill, skills, version, words } from "./catalog";
+import { loadPacks, type ServerConfig } from "./packs";
+import { readManifest, type Manifest } from "./proxy/register";
 import { CONFLICT_GROUPS, SUBAGENT_ROLES, SYNERGIES, TRIGGER_BOOSTS } from "./synergies";
 
 // What people ask for, in their own words, and the skills for it, best first. A hint is for what no description says
@@ -175,6 +177,9 @@ export type RouteOptions = {
   /** Skills opened together again and again: offered beside the picks, never picked for it. */
   partners?: Map<string, string[]>;
   learned?: Map<string, Learned>; onPick?: (chosen: Skill[]) => void;
+  /** Optional overrides for manifest-driven MCP matching (defaults to packs.json + tool-manifest.json). */
+  mcpServers?: Record<string, Pick<ServerConfig, "description">>;
+  manifest?: Manifest;
 };
 type Match = { s: Skill; score: number; base: number; use: number; spelled: boolean; hinted: boolean };
 
@@ -394,18 +399,90 @@ export function route(task: string, options: RouteOptions = {}): Skill[] {
   return pick(task, options).chosen;
 }
 
+export interface MatchedMcpServer {
+  server: string;
+  description: string;
+  tools: string[];
+  score: number;
+}
+
+/** Manifest-driven MCP server matcher: reads packs.json + tool-manifest.json so any new MCP is routed automatically. */
+export function matchMcpServers(
+  task: string,
+  categories: string[],
+  options: Pick<RouteOptions, "mcpServers" | "manifest"> = {},
+): MatchedMcpServer[] {
+  const text = task.toLowerCase();
+  const asked = askedWords(text);
+  const serverDefs = options.mcpServers ?? loadPacks().servers;
+  const manifest = options.manifest ?? readManifest();
+  const matches: MatchedMcpServer[] = [];
+
+  for (const [name, def] of Object.entries(serverDefs)) {
+    const desc = def?.description ?? "";
+    const entry = manifest[name];
+    const tools = entry?.tools ?? [];
+    const nameWords = words(name.replace(/[-_]/g, " "));
+    const descWords = words(desc);
+
+    let score = 0;
+    const lowerName = name.toLowerCase();
+    if (text.includes(lowerName) || text.includes(lowerName.replace(/-/g, " "))) {
+      score += 10;
+    }
+
+    for (const w of asked) {
+      if (TALK.has(w) || VERBS.has(w) || w.length < 3) continue;
+      if (nameWords.has(w)) score += 4;
+      else if (descWords.has(w)) score += 2.2;
+    }
+
+    // Score individual tools from tool-manifest.json
+    const toolHits: Array<{ name: string; score: number }> = [];
+    for (const t of tools) {
+      const tWords = words(`${t.name.replace(/[_-]/g, " ")} ${t.description}`);
+      let tScore = 0;
+      if (text.includes(t.name.toLowerCase())) tScore += 8;
+      for (const w of asked) {
+        if (TALK.has(w) || VERBS.has(w) || w.length < 3) continue;
+        if (tWords.has(w)) tScore += 1.5;
+      }
+      if (tScore >= 3) toolHits.push({ name: t.name, score: tScore });
+    }
+    toolHits.sort((a, b) => b.score - a.score);
+    if (toolHits.length > 0) {
+      score += Math.min(8, toolHits[0]!.score + toolHits.length * 0.5);
+    }
+
+    // Category synergy boosts using server metadata (no hardcoded server names)
+    if ((categories.includes("pc-bridge") || categories.includes("rea")) && /\b(pc|workspace|bridge|rea|reverse|handoff)\b/i.test(`${name} ${desc}`)) {
+      score += 6;
+    }
+    if (categories.includes("memory") && /\b(memory|cortex|engram|folio|session|recall|shelf)\b/i.test(`${name} ${desc}`)) {
+      score += 6;
+    }
+
+    if (score >= 4.5) {
+      const topTools = (toolHits.length ? toolHits.map((t) => t.name) : tools.map((t) => t.name)).slice(0, 4);
+      matches.push({ server: name, description: desc, tools: topTools, score });
+    }
+  }
+
+  return matches.sort((a, b) => b.score - a.score).slice(0, 3);
+}
+
 export function routeText(task: string, options: RouteOptions = {}) {
   const { chosen, also, categories } = pick(task, options);
-  const needsBridge = categories.includes("pc-bridge") || categories.includes("rea");
-  const needsCortex = categories.includes("memory");
-  if (!chosen.length && !needsBridge && !needsCortex) {
+  const mcpMatches = matchMcpServers(task, categories, options);
+  if (!chosen.length && !mcpMatches.length) {
     return "No skill matches this task. Try search_longtail for niche topics, or browse with fs_list.";
   }
   const often = (s: Skill) => {
     const use = options.learned?.get(s.slug);
     return use?.here && use.strength >= OFTEN ? " - often used in this project" : "";
   };
-  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${chosen.map((s) => s.slug).join(", ") || "none"}${needsBridge ? " | bridge: astral-bridge" : ""}${needsCortex ? " | memory: astral-cortex" : ""}]`;
+  const mcpTag = mcpMatches.length ? ` | mcps: ${mcpMatches.map((m) => m.server).join(", ")}` : "";
+  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${chosen.map((s) => s.slug).join(", ") || "none"}${mcpTag}]`;
   const blocks = [header, ...chosen.map((s) => [
     `${s.slug} (${s.source}, ${s.lines} lines)${often(s)}`,
     `  ${s.description.length > 200 ? s.description.slice(0, 197) + "..." : s.description}`,
@@ -423,16 +500,15 @@ export function routeText(task: string, options: RouteOptions = {}) {
       ).join("\n"),
     );
   }
-  if (needsBridge) {
+  for (const m of mcpMatches) {
+    const toolHint = m.tools.length
+      ? `tool: "${m.tools.join('" | "')}"`
+      : `tool: "<tool_name>" (see list_bundled_tools(server: "${m.server}"))`;
+    const heading = m.server === "astral-bridge" ? `Bridge route (${m.server}):` : `MCP route (${m.server}):`;
     blocks.push(
-      `Bridge route (astral-bridge):\n` +
-      `  This task accesses your PC or REA. Use list_bundled_tools(server: "astral-bridge") and call_bundled_tool(server: "astral-bridge", tool: ..., args: ...) directly.`,
-    );
-  }
-  if (needsCortex) {
-    blocks.push(
-      `Memory route (astral-cortex):\n` +
-      `  Use astral-cortex via call_bundled_tool(server: "astral-cortex", tool: "cortex_save_research" | "cortex_search" | "cortex_ingest_session", args: ...) for explicit research saves (kept shelf), cross-chat recall, or session capture (saved shelf).`,
+      `${heading}\n` +
+      `  ${m.description || "Bundled MCP server."}\n` +
+      `  Use call_bundled_tool(server: "${m.server}", ${toolHint}, args: ...) directly.`,
     );
   }
   if (also.length) blocks.push(`Also available: ${also.map((s) => s.slug).join(", ")}`);

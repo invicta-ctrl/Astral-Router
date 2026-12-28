@@ -21,13 +21,16 @@ async function route(prompt: string, cwd: string) {
   if (/<(task-notification|agent-message|cross-session-message|ci-monitor-event|side-sessions-event)\b|\[SYSTEM NOTIFICATION/.test(text)) return "";
   const { registerProject } = await import("./memory/projects");
   const { countRelevant } = await import("./memory/store");
+  const { queryCortexReadOnly } = await import("./memory/cortex-readonly");
   let project: ReturnType<typeof registerProject>;
   try {
     project = registerProject(cwd);
   } catch (error) {
     console.error(`astral: ${(error as Error).message}`); // skills and global notes still apply
   }
-  const count = countRelevant(text, project?.slug);
+  const cortex = queryCortexReadOnly(text, project?.slug);
+  // Fail-closed: if Cortex reading_off === true, return 0 notes without falling back to legacy store.
+  const count = cortex.blocked ? 0 : (cortex.available && cortex.count > 0 ? cortex.count : countRelevant(text, project?.slug));
   let slugs: string[] = [];
   // a bare name says too little to be opened: a few words of what the skill is for go with it
   const gist = (about: string) => (about.length > 70 ? about.slice(0, 70).replace(/\s+\S*$/, "") + "..." : about).replace(/[;()]/g, ",");
@@ -62,6 +65,13 @@ async function run() {
   const input = await hookInput();
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
   if (command === "route") return typeof input.prompt === "string" ? route(input.prompt, cwd) : "";
+  const { registerProject } = await import("./memory/projects");
+  const { cortexSessionContextReadOnly } = await import("./memory/cortex-readonly");
+  let slug: string | undefined;
+  try { slug = registerProject(cwd)?.slug; } catch { /* ignore */ }
+  const cortexCtx = cortexSessionContextReadOnly(slug);
+  if (cortexCtx.blocked) return "";
+  if (cortexCtx.available && cortexCtx.summary) return cortexCtx.summary;
   const { context } = await import("./memory/store");
   return context(cwd);
 }

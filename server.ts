@@ -37,8 +37,8 @@ export function createServer({ local, client = "remote" }: { local: boolean; cli
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
-  // ======== NETWORK-WIDE PROXY & LEARNING (OAuth-protected over HTTP, direct over stdio) ========
-  const proxyManager = registerProxy(server, servers);
+  // ======== LOCAL-ONLY PROXY (strictly local stdio; never exposed on public HTTP) ========
+  const proxyManager = local ? registerProxy(server, servers) : undefined;
   const routerSessionId = `router_${Date.now()}`;
   let routeTurnCounter = 0;
 

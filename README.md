@@ -41,4 +41,9 @@ ASTRAL_CORTEX_DISABLED=1 bun test src/memory/memory.test.ts src/proxy/proxy.test
 bun run audit-routing   # with the packs installed: how often everyday requests get a skill that fits
 ```
 
+## Zero-Token Hooks & Manifest-Driven MCP Routing
+- `route_task` discovers and recommends bundled MCP servers directly from `packs.json` + `tool-manifest.json` (reconcile with `bun scripts/sync-tools.ts --registry`) — zero manual edits to `src/router.ts`.
+- `plugin/hooks/ingest-detach.js` provides `< 50 ms`, zero-token detached `SessionEnd`/`Stop` capture for Claude Code, Gemini CLI, and Antigravity (`bun plugin/setup.mjs --apply --antigravity --gemini --retention`).
+- See `..\cortex\docs\SESSION-ADAPTERS.md` for the 3-step recipe to register new MCPs and future agent adapters.
+
 See [SECURITY.md](SECURITY.md) for security boundaries and reporting.

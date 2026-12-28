@@ -22655,7 +22655,7 @@
   "tools": [
    {
     "name": "cortex_search",
-    "description": "Zero-AI FTS5 BM25 search across non-private, non-redacted Engrams (title 5x, self 1.3x, kept 1.15x).",
+    "description": "Zero-AI FTS5 BM25 search across non-private, non-redacted Engrams (title 5x, self 1.3x, kept 1.15x). Hides layer:tool noise by default and returns compact hits.",
     "inputSchema": {
      "type": "object",
      "properties": {
@@ -22681,6 +22681,22 @@
       },
       "project_slug": {
        "type": "string"
+      },
+      "source_app": {
+       "type": "string"
+      },
+      "tag": {
+       "type": "string"
+      },
+      "include_tools": {
+       "type": "boolean"
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "compact",
+        "full"
+       ]
       },
       "from": {
        "type": "string"

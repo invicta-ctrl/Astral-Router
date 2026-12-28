@@ -23,3 +23,11 @@
 !/autostart.ps1
 !/update.ps1
 !/custom/
+# Explicit defense-in-depth ignores inside allowlisted trees
+**/ai-sessions/
+**/ingest-cursors.json
+**/*.jsonl
+**/*.bak-*
+**/.env
+**/.env.*
+**/cloudflared*.yml
