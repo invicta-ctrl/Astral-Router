@@ -20,13 +20,11 @@ if ($Stop -or $Remove) {
 
 $launcher = Join-Path $PSScriptRoot 'start-remote.ps1'
 $vbs = Join-Path $PSScriptRoot 'run-hidden.vbs'
-if (-not (Test-Path -LiteralPath $vbs)) {
-    @"
+@"
 Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = "$PSScriptRoot"
-sh.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$launcher"" -Tunnel", 0, False
+WScript.Quit sh.Run("powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$launcher"" -Tunnel", 0, True)
 "@ | Set-Content -LiteralPath $vbs -Encoding ASCII
-}
 $action = New-ScheduledTaskAction -Execute 'wscript.exe' -WorkingDirectory $PSScriptRoot `
     -Argument "//B //Nologo `"$vbs`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
