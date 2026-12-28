@@ -117,18 +117,20 @@ while ($true) {
             $running = & git -C $PSScriptRoot rev-parse HEAD
             $request = Join-Path $PSScriptRoot 'update.request' # written by the server when GitHub reports a push
             $check = $true # once at start, for pushes made while this was offline
-            $lastHealth = Get-Date
+            $lastHealth = (Get-Date).AddSeconds(60)
             $healthFails = 0
+            $recycle = $false
             while (-not $cloudflared.HasExited -and -not $server.HasExited -and -not $updated) {
                 Start-Sleep -Seconds 1
                 if (((Get-Date) - $lastHealth).TotalSeconds -ge 30) {
                     $lastHealth = Get-Date
                     try {
-                        $ok = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3).name -eq 'astral-router'
+                        $ok = (Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 5).name -eq 'astral-router'
                         if ($ok) { $healthFails = 0 } else { $healthFails++ }
                     } catch { $healthFails++ }
                     if ($healthFails -ge 3) {
                         Log-Event "health check failed 3x on port=$port; recycling router"
+                        $recycle = $true
                         break
                     }
                 }
@@ -140,8 +142,8 @@ while ($true) {
                     catch { Write-Host "Update check failed: $_" }
                 }
             }
-            $crashed = $server.HasExited -or $cloudflared.HasExited
-            if ($crashed) { Log-Event "exited serverExited=$($server.HasExited) cloudflaredExited=$($cloudflared.HasExited)" }
+            $crashed = $server.HasExited -or $cloudflared.HasExited -or $recycle
+            if ($crashed) { Log-Event "exited serverExited=$($server.HasExited) cloudflaredExited=$($cloudflared.HasExited) recycle=$recycle" }
         } else {
             Write-Host "Press Ctrl+C to stop."
             while (-not $server.HasExited) { Start-Sleep -Seconds 1 }
