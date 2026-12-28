@@ -232,3 +232,26 @@ export function registerProject(cwd: string, wait = busyMs): Project | undefined
     throw error;
   }
 }
+
+const plain = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/**
+ * A project already known on this PC, by the name a remote client gives or uses in its task: its own, or its repository's.
+ * Reads projects.json only: a name can never add a project or reach a folder.
+ */
+export function findProject(name: string | undefined, text: string): Project | undefined {
+  let projects: Project[];
+  try {
+    projects = Object.values(parse(readFileSync(join(dataDir(), "projects.json"), "utf8")) ?? {});
+  } catch {
+    return undefined;
+  }
+  const names = projects.map((project) => ({
+    project, names: [project.slug, project.gitRemote?.split(/[/:]/).at(-1)?.replace(/\.git$/, "") ?? ""].map(plain).filter(Boolean),
+  }));
+  const only = (found: typeof names) => (found.length === 1 ? found[0]!.project : undefined); // two that fit is a guess
+  if (name) return only(names.filter((p) => p.names.includes(plain(name))));
+  // In running text only a name of two words or more counts: "router" or "notes" can mean anything.
+  const said = ` ${plain(text)} `;
+  return only(names.filter((p) => p.names.some((n) => n.includes(" ") && said.includes(` ${n} `))));
+}

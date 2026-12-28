@@ -1,10 +1,11 @@
 // Routing that learns from use, per project. A log of route and read events in data/memory.db, on this PC only.
-// Never the text of a task: only its stemmed words that the skill catalog already uses. Local clients only.
+// Never the text of a task: only its stemmed words that the skill catalog already uses. Signed-in remote clients (a phone)
+// share the log; ASTRAL_REMOTE_LEARNING=off leaves them out.
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { named } from "./catalog";
 import { dataDir, db } from "./memory/db";
-import { registerProject, writeAtomic } from "./memory/projects";
+import { findProject, registerProject, writeAtomic } from "./memory/projects";
 import { type Learned, type RouteOptions, routeText, taskWords, weight } from "./router";
 
 const WAIT_MS = 50; // for another process's lock: after that, nothing is recorded
@@ -18,6 +19,9 @@ const MIN_LIKE = 0.3; // how alike two tasks' words must be
 const HALF_STRENGTH = 2; // the evidence (fresh, same-project, same-words uses) that gives strength 0.5
 const OTHER_STACK = 0.5; // another project that shares a technology
 const ELSEWHERE = 0.25; // any other
+const UNPLACED = 0.5; // any project, for a remote client that named none: it may well be about that one
+/** Where remote work goes that names no project. No folder can get this name. */
+const REMOTE = "~remote";
 const IGNORED_AFTER = 5; // offers of a skill nobody ever read
 const NEW_READS = 10; // or a day: when the index is rebuilt
 
@@ -26,10 +30,11 @@ type Kind = "route" | "gap" | "read";
 type Event = { id: number; kind: Kind; project: string; stack: string; words: string; skills: string; at: number };
 
 const enabled = () => process.env.ASTRAL_LEARNING?.toLowerCase() !== "off";
+const remoteEnabled = () => enabled() && process.env.ASTRAL_REMOTE_LEARNING?.toLowerCase() !== "off";
 
 /** Learning must never fail or hold up a route or a read: a locked or broken database just means nothing happens. */
-function quietly<T>(work: () => T): T | undefined {
-  if (!enabled()) return undefined;
+function quietly<T>(work: () => T, on = enabled): T | undefined {
+  if (!on()) return undefined;
   try {
     return work();
   } catch {
@@ -81,16 +86,21 @@ export function recordRoute(asked: string[], project: Profile | undefined, offer
   add(via === "tool" && !offered.length ? "gap" : "route", project?.slug ?? "", project?.stack.join(" ") ?? "", asked, offered, now);
 }
 
-/** A skill was opened: it takes the words of the last route in the same project (in any, without a project). */
-export function recordRead(slug: string, project: Profile | undefined, extra: string[] = [], now = Date.now()) {
+type Asked = { words: string; project: string; stack: string };
+
+/**
+ * A skill was opened: it takes the words of the route it came from. A remote client's is known. On this PC it is the last
+ * one in the same project (in any, without a project).
+ */
+export function recordRead(slug: string, project: Profile | undefined, extra: string[] = [], now = Date.now(), route?: Asked) {
   const d = store();
   d.transaction(() => {
     const newest = (where: string, ...values: string[]) => d.query(
       `SELECT * FROM events WHERE kind != 'read' AND at BETWEEN ?1 AND ?2 ${where} ORDER BY at DESC, id DESC LIMIT 1`,
     ).get(now - LINK_MS, now, ...values) as Event | null;
-    const link = project ? newest("AND project = ?3", project.slug) : newest("");
+    const link: Asked | null = route ?? (project ? newest("AND project = ?3", project.slug) : newest("AND project != ?3", REMOTE));
     // without a project of its own, the last route that names one says where the work is
-    const from = project ? undefined : link?.project ? link : newest("AND project != ''");
+    const from = project ? undefined : link?.project ? link : newest("AND project NOT IN ('', ?3)", REMOTE);
     const where = project?.slug ?? from?.project ?? "";
     const list = [...new Set([...split(link?.words ?? ""), ...extra])];
     const earlier = d.query("SELECT id, words FROM events WHERE kind = 'read' AND skills = ? AND project = ? AND at BETWEEN ? AND ?")
@@ -118,7 +128,7 @@ export function adjustments(asked: string[], project: Profile | undefined, now =
     if (like < MIN_LIKE) continue;
     // use outside any project says little about where we are now, even when that is no project either
     const here = !!project && e.project === project.slug;
-    const scope = here ? 1 : split(e.stack).some((s) => project?.stack.includes(s)) ? OTHER_STACK : ELSEWHERE;
+    const scope = here ? 1 : project?.slug === REMOTE ? UNPLACED : split(e.stack).some((s) => project?.stack.includes(s)) ? OTHER_STACK : ELSEWHERE;
     const u = used.get(e.skills) ?? { uses: 0, here: 0, evidence: 0 };
     u.uses++;
     if (here) u.here++;
@@ -126,7 +136,7 @@ export function adjustments(asked: string[], project: Profile | undefined, now =
     used.set(e.skills, u);
   }
   for (const [slug, u] of used) {
-    if (u.uses >= MIN_USES) learned.set(slug, { strength: u.evidence / (u.evidence + HALF_STRENGTH), here: u.here >= MIN_USES });
+    if (u.uses >= MIN_USES) learned.set(slug, { strength: u.evidence / (u.evidence + HALF_STRENGTH), here: u.here >= MIN_USES && project?.slug !== REMOTE });
   }
 
   const taken = new Set((d.query("SELECT DISTINCT skills FROM events WHERE kind = 'read'").all() as Event[]).map((e) => e.skills));
@@ -146,7 +156,7 @@ export function adjustments(asked: string[], project: Profile | undefined, now =
 /** Runs a route with what was learned, and records that it happened. */
 export function learnedRoute<T>(
   task: string, options: RouteOptions, project: Profile | undefined, via: "hook" | "tool",
-  run: (options: RouteOptions) => T, now = Date.now(),
+  run: (options: RouteOptions) => T, now = Date.now(), picked?: (asked: string[], offered: string[]) => void,
 ): T {
   const asked = quietly(() => taskWords(task));
   if (!asked) return run(options);
@@ -157,6 +167,7 @@ export function learnedRoute<T>(
     onPick: (chosen) => (offered = chosen.map((s) => s.slug)),
   });
   quietly(() => recordRoute(asked, project, offered, via, now));
+  picked?.(asked, offered);
   return result;
 }
 
@@ -195,6 +206,58 @@ export function noteRead(path: string) {
     recordRead(skill.slug, currentProject(), skill.slug.startsWith("aas/") ? taskWords(searched) : []);
     rebuildIfDue();
   });
+}
+
+// ---- remote clients, over HTTP ----
+// Every request gets a new server, and one process serves them all, so what a client is doing is kept here by its sign-in.
+// In memory only. Its chats share a sign-in: a read goes to the route that offered the skill, not just to the last one.
+type Remote = { routes: (Asked & { offered: string[]; at: number })[]; searched: string };
+const remotes = new Map<string, Remote>();
+const MAX_REMOTES = 50, MAX_ROUTES = 20;
+
+function remote(client: string) {
+  const state = remotes.get(client) ?? { routes: [], searched: "" };
+  remotes.delete(client); // back in as the newest
+  remotes.set(client, state);
+  if (remotes.size > MAX_REMOTES) remotes.delete(remotes.keys().next().value!);
+  return state;
+}
+
+export function remoteRoute(task: string, { project: name, ...options }: RouteOptions & { project?: string }, client: string, now = Date.now()) {
+  if (!remoteEnabled()) return routeText(task, options);
+  const known = quietly(() => findProject(name, task));
+  options.stack ??= known?.stack;
+  options.boost ??= known?.preferredPacks;
+  const project = known ?? { slug: REMOTE, stack: [] };
+  const text = learnedRoute(task, options, project, "tool", (o) => routeText(task, o), now, (asked, offered) => {
+    const state = remote(client);
+    state.searched = "";
+    state.routes = [{ words: asked.join(" "), project: project.slug, stack: project.stack.join(" "), offered, at: now }, ...state.routes].slice(0, MAX_ROUTES);
+  });
+  quietly(rebuildIfDue);
+  return text;
+}
+
+export function remoteSearch(query: string, client: string) {
+  if (remoteEnabled()) remote(client).searched = query;
+}
+
+export function remoteRead(path: string, client: string, now = Date.now()) {
+  quietly(() => {
+    const skill = named(path);
+    if (!skill?.main) return;
+    const { routes, searched } = remote(client);
+    const recent = routes.filter((r) => now - r.at < LINK_MS);
+    const from = recent.find((r) => r.offered.includes(skill.slug)) ?? recent[0] ?? { words: "", project: REMOTE, stack: "" };
+    recordRead(skill.slug, { slug: from.project, stack: split(from.stack) }, skill.slug.startsWith("aas/") ? taskWords(searched) : [], now, from);
+    rebuildIfDue();
+  }, remoteEnabled);
+}
+
+/** What a remote client may see: no folder, only the project it last worked on. */
+export function remoteStats(client: string) {
+  const last = remotes.get(client)?.routes[0]?.project;
+  return statsText(undefined, Date.now(), { slug: last ?? REMOTE, stack: [] });
 }
 
 // ---- the index: derived from the events, for people to read ----
@@ -304,16 +367,18 @@ export function forget() {
   return "Forgot what routing had learned. Memories and projects are untouched.";
 }
 
-export function statsText(cwd?: string, now = Date.now()) {
-  const project = cwd ? profile(cwd) : currentProject();
+export function statsText(cwd?: string, now = Date.now(), of?: Profile) {
+  const project = of ?? (cwd ? profile(cwd) : currentProject());
   const s = summary(now);
   const { route, gap, read } = s.counts;
   const list = (title: string, items: string[]) => [`${title}:`, ...(items.length ? items.map((i) => `  ${i}`) : ["  none yet"])];
   const top = project ? s.projects[project.slug] ?? [] : [];
+  const state = !enabled() ? "off (ASTRAL_LEARNING=off): nothing is recorded or applied"
+    : remoteEnabled() ? "on" : "on for this PC, off for remote clients (ASTRAL_REMOTE_LEARNING=off)";
   return [
-    `Learning is ${enabled() ? "on" : "off (ASTRAL_LEARNING=off): nothing is recorded or applied"}.`,
+    `Learning is ${state}.`,
     `Events: ${route + gap + read} of at most ${MAX_EVENTS} (${route} routes, ${read} reads, ${gap} with no skill).`,
-    ...list(project ? `Top skills in ${project.slug}` : "Top skills (no project for this folder)",
+    ...list(project?.slug === REMOTE ? "Top skills on remote clients (no project named)" : project ? `Top skills in ${project.slug}` : "Top skills (no project for this folder)",
       top.map((t) => `${t.skill} (${t.uses} uses, last ${t.lastUsed})`)),
     ...list("Learned topics", Object.entries(s.topics).slice(0, 15).map(([w, t]) => `${w} -> ${t.skill} (${t.uses})`)),
     ...list("Uncovered topics", s.gaps.slice(0, 10).map((g) => `${g.word} (${g.count}) ${g.skills.join(", ")}`.trim())),

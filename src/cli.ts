@@ -29,21 +29,23 @@ async function route(prompt: string, cwd: string) {
   }
   const count = countRelevant(text, project?.slug);
   let slugs: string[] = [];
+  // a bare name says too little to be opened: a few words of what the skill is for go with it
+  const gist = (about: string) => (about.length > 70 ? about.slice(0, 70).replace(/\s+\S*$/, "") + "..." : about).replace(/[;()]/g, ",");
   try {
     const router = "./router"; // optional: not a literal, so type checking does not depend on it
-    const { route: find } = await import(router);
+    const { route: find, SUGGEST } = await import(router);
     const { learnedRoute } = await import("./learn");
-    const options = { limit: 2, stack: project?.stack, boost: project?.preferredPacks };
+    const options = { ...SUGGEST, stack: project?.stack, boost: project?.preferredPacks };
     const found = learnedRoute(text, options, project, "hook", (o) => find(text, o));
-    slugs = found.slice(0, 2).map((s: { slug: string }) => s.slug);
+    slugs = found.slice(0, SUGGEST.limit).map((s: { slug: string; description: string }) => `${s.slug} (${gist(s.description)})`);
   } catch {
     // no router, no suggestion
   }
   const parts = [
-    slugs.length && `skills that fit: ${slugs.join(", ")} (read_skill)`,
+    slugs.length && `skills that fit: ${slugs.join(", ")}: open with read_skill before starting`,
     count && `${count > 20 ? "20+" : count} relevant stored note${count === 1 ? "" : "s"} (memory_search)`,
   ].filter(Boolean);
-  return parts.length ? `Astral Router: ${parts.join("; ")}.`.slice(0, 300) : "";
+  return parts.length ? `Astral Router: ${parts.join("; ")}.`.slice(0, 500) : "";
 }
 
 async function run() {

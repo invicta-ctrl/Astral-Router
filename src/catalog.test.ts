@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { run, unpinned } from "../scripts/add";
 import { fsList, readSkill, skills } from "./catalog";
 import { loadPacks, packs, PACKS_FILE, servers } from "./packs";
-import { route, routeText } from "./router";
+import { route, routeText, SUGGEST, taskWords } from "./router";
+import { HELD, score, TUNE } from "../scripts/routing-cases";
 
 const tmp = mkdtempSync(join(tmpdir(), "astral-"));
 // Routing is checked among the stock packs, so that adding a skill or a pack cannot fail an update.
@@ -159,4 +160,31 @@ test("add: skills, packs and servers, never overwriting", () => {
   expect(() => run(["check"], at)).toThrow("no folder"); // the copied packs.json names stacks tmp does not hold
   expect(run(["check"])).toContain(`OK: ${packs.length} packs`);
   expect(() => run(["nonsense"], at)).toThrow("usage");
+});
+
+const suggested = (task: string) => route(task, SUGGEST).map((s) => s.slug);
+
+test("everyday requests get a skill that fits, and small talk gets none", () => {
+  // Well below what the scoring reaches (bun run audit-routing), so that adding a skill cannot fail an update.
+  for (const [cases, floor] of [[TUNE, 0.85], [HELD, 0.7]] as const) {
+    const result = score(cases);
+    expect(result.suggested / result.total).toBeGreaterThanOrEqual(floor);
+    expect(result.quiet).toBeGreaterThanOrEqual(result.smallTalk - 1);
+  }
+});
+
+test("words of any conversation never decide, unless they spell out a skill's name", () => {
+  for (const task of ["no wait, not that one", "thanks, that looks much better now", "do the last one first and then the other"]) {
+    expect(suggested(task)).toEqual([]);
+    expect(taskWords(task)).toEqual([]);
+  }
+  expect(suggested("use wait-what on this message")).toContain("wait-what");
+});
+
+test("a skill for one language or product needs that to be in the task or the project", () => {
+  expect(suggested("clean up the debug code we left in the app").filter((s) => /ios|android/.test(s))).toEqual([]);
+  expect(suggested("clean up the debug code we left in the ios app").some((s) => /ios/.test(s))).toBe(true);
+  const place = (stack: string[]) => route("write the tests for this module", { limit: 10, stack }).findIndex((s) => s.slug === "ecc/rust-testing");
+  expect(place([])).toBe(-1);
+  expect(place(["rust"])).toBeGreaterThanOrEqual(0);
 });
