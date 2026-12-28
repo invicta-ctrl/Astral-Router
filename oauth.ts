@@ -343,7 +343,7 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
       refresh = seal({ t: "refresh", cid, aud: resource, exp: seconds() + REFRESH_SECONDS });
     }
     return json({
-      access_token: seal({ t: "access", aud: resource, exp: seconds() + ACCESS_SECONDS }),
+      access_token: seal({ t: "access", cid, aud: resource, exp: seconds() + ACCESS_SECONDS }),
       token_type: "Bearer",
       expires_in: ACCESS_SECONDS,
       refresh_token: refresh,
@@ -396,5 +396,11 @@ export function createOAuth({ token, port, publicHost, now = Date.now, github, f
     return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": `Bearer ${challenge}`.trim() } });
   }
 
-  return { handle, guard };
+  /** Which signed-in client a request that passed guard() is from: a key to tell clients apart, not a secret. */
+  function client(request: Request) {
+    const sent = /^Bearer +(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
+    return same(sent, token) ? "token" : unseal(sent, "access")?.cid ?? mac(sent); // tokens from before cid was in them
+  }
+
+  return { handle, guard, client };
 }

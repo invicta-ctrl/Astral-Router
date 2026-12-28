@@ -2,38 +2,67 @@
 import { aas, refresh, type Skill, skills, version, words } from "./catalog";
 import { CONFLICT_GROUPS, SUBAGENT_ROLES, SYNERGIES, TRIGGER_BOOSTS } from "./synergies";
 
+// What people ask for, in their own words, and the skills for it, best first. A hint is for what no description says
+// ("it does nothing when I press it"): what a skill's own name and description cover needs none.
 const HINTS: [RegExp, string][] = [
-  [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace/, "systematic-debugging"],
-  [/\btdd\b|test[- ]driven|unit tests?/, "test-driven-development"],
-  [/brainstorm|new feature|ideat/, "brainstorming"],
-  [/\bplan(ning)?\b|implementation plan|write a plan|step[- ]by[- ]step plan/, "writing-plans"],
+  [/debug|\bbugs?\b|flaky|crash|\bfail(s|ed|ing|ure)?\b|\bbroken\b|stack ?trace|freez|\bhangs?\b|glitch|flicker|(do|does|did|is|are)(n.?t| not) (work|load|open|show|sav|respond|sync)|not working|stopped working|does nothing|(find|figure) out (why|what)|(what|what.?s|what is) causing|\bfix (it|this|the (bug|error|problem|issue))\b/, "systematic-debugging"],
+  [/\btdd\b|test[- ]driven|unit tests?|tests? first/, "test-driven-development"],
+  [/brainstorm|new feature|ideat|think (it|this|that) through|(have|got) an? idea|before (we|i|you) (write|build|code|start)/, "brainstorming"],
+  [/(hard|tough|difficult) questions|poke holes|challenge (my|this|the)|\bgrill\b/, "grill-me"],
+  [/\bplan(ning)?\b|implementation plan|step[- ]by[- ]step|break .{0,40}\b(down|into)\b|(small|smaller) (steps|pieces|parts)/, "writing-plans"],
+  [/\b(a|the) (spec|prd)\b|write (up )?(the )?requirements/, "to-spec"],
+  [/\btickets\b/, "to-tickets"],
   [/research plan|research roadmap|study design/, "research-planning research-workflow"],
-  [/deep research|research report|comprehensive research/, "research-deep research-report"],
-  [/literature review|literature search|related work|papers?\b|citations?\b/, "literature-review literature-search"],
-  [/github research|find repos|open.?source survey/, "github-research"],
-  [/experiment design|hypothesis|ablation|novelty/, "experiment-design novelty-assessment"],
+  [/deep research|research report|comprehensive research|\bcompare\b|pros and cons/, "research-deep research-report"],
+  [/literature|related work|\b(papers|studies|journals?)\b|\bcitations?\b|published/, "literature-review literature-search"],
+  [/bibliograph|\breferences\b.{0,30}(format|check|fix|style)|(format|check|fix|cite).{0,30}\breferences\b/, "agent-research/citation-management"],
+  [/github research|find repos|open.?source (survey|projects?|alternatives?)|existing (librar|project|tool)/, "github-research"],
+  [/experiment design|design .{0,20}experiment|hypothesis|ablation/, "experiment-design"],
+  [/novelty|new enough|already (done|did|been done)/, "novelty-assessment"],
   [/atomic decompos|break down complex/, "atomic-decomposition"],
   [/survey generation|state of the art/, "survey-generation"],
-  [/bloat|over.?engineer|dead code|unused code|simplif/, "ponytail-audit"],
+  [/competitors?\b|market research|what (they|others) charge/, "ecc/market-research ecc/competitive-platform-analysis"],
+  [/bloat|over.?engineer|dead code|unused|nobody uses|no longer used|simplif|clean ?up (the|this|our|my) code/, "ponytail-audit addyosmani/code-simplification"],
   [/tech(nical)? debt/, "ponytail-debt"],
-  [/code review|review.*(diff|\bpr\b|pull request)/, "review ponytail-review"],
-  [/\bship\b|open a pr\b|pull request/, "gstack-ship"],
-  [/deploy|release/, "land-and-deploy canary"],
-  [/secur|vulnerab|secrets?\b|authenticat|authoriz/, "security-review"],
+  [/code review|review.*(diff|\bpr\b|pull request|changes|code)|(check|look over|look at) (my|the|these) (changes|diff|code)/, "review ponytail-review"],
+  [/(could|would|might|may|will) .{0,40}\b(break|affect)\b|side effects?\b/, "blast-radius change-impact"],
+  [/\bprove\b|are you sure|really works?\b|double.?check|before (saying|claiming)/, "verification-before-completion"],
+  [/\bship\b|open a pr\b|(open|make|create|send) (a|the) pull request/, "gstack-ship"],
+  [/\bdeploy|\brelease (it|this|the)\b|(put|push|go|going|make) .{0,30}\blive\b/, "land-and-deploy"],
+  [/\bcanary\b|after (the )?(deploy|release)|(watch|monitor) .{0,30}(deploy|production|live)/, "canary"],
+  [/\bci\b|ci\/cd|github actions|whenever (we|i) push|on every push|automatic(ally)? .{0,20}(tests?|deploys?|builds?)/, "addyosmani/ci-cd-and-automation"],
+  [/secur|vulnerab|secrets?\b|authenticat|authoriz|passwords?\b|\bleak(s|ed|ing)?\b|\bapi keys?\b|\bhack/, "security-review"],
   [/\bdocx\b|word doc/, "docx"],
   [/\bpdfs?\b/, "pdf"],
-  [/\bpptx\b|powerpoint|slide deck|presentation/, "pptx"],
-  [/landing page|web ?site|web ?page|hero section/, "taste-skill ui-ux-pro-max"],
-  [/\bui\b|\bux\b|front.?end|dashboard/, "ui-ux-pro-max"],
-  [/accessib|a11y|wcag/, "accessibility-engineering"],
-  [/performance|latency|\bslow\b|optimi[sz]/, "performance-optimization"],
-  [/observab|logging|metrics|tracing/, "observability-and-instrumentation"],
-  [/deprecat|migrat/, "deprecation-and-migration"],
-  [/\bapi\b|endpoint/, "api-design"],
-  [/\bmcp\b/, "mcp-builder"],
-  [/architecture|refactor/, "codebase-design improve-codebase-architecture"],
-  [/worktree/, "using-git-worktrees"],
-  [/subagent|parallel agents/, "subagent-driven-development dispatching-parallel-agents"],
+  [/\bpptx\b|power ?point|slide ?(deck|show)|\bslides\b|presentation/, "pptx"],
+  [/spread ?sheet|\bexcel\b|\bxlsx\b|\bcsv\b/, "anthropics/xlsx"],
+  [/landing page|web ?site|web ?page|home ?page|hero section/, "taste-skill ui-ux-pro-max"],
+  [/\bui\b|\bux\b|front.?end|dashboard|(home|settings|login|app) screen|\binterface\b|(make|want|have|need) .{0,60}\blook (like|more|less|better|good|nice|modern|premium|clean|professional)|redesign/, "ui-ux-pro-max"],
+  [/\bpolish\b|\bspacing\b|typography/, "impeccable"],
+  [/colou?r (palette|scheme)|\bfonts\b|dark (mode|theme)/, "ui-ux-pro-max design-system"],
+  [/\banimat|transitions?\b/, "gstack/design-motion"],
+  [/\bbanners?\b/, "ui-ux-pro-max/banner-design"],
+  [/\bposters?\b|\bflyers?\b/, "anthropics/canvas-design"],
+  [/(sound|read)s? (human|natural|like (an? )?(ai|robot))|(rewrite|improve|write) .{0,20}(copy|wording|text)\b/, "taste-copywriting pstack/unslop"],
+  [/accessib|a11y|wcag|screen readers?|colou?r contrast/, "accessibility-engineering"],
+  [/performance|latency|\bslow(er|ly)?\b|optimi[sz]|\bfaster\b|loading time|\blag(s|gy)?\b/, "performance-optimization"],
+  [/observab|logging|metrics|tracing|\blog what\b|error tracking/, "observability-and-instrumentation"],
+  [/deprecat|migrat|(remove|drop|retire) the old/, "deprecation-and-migration"],
+  [/database migrat|(add|drop|rename|remove) (a|the) (column|table)|schema change/, "ecc/database-migrations"],
+  [/\b(rest|graphql|public) api\b|endpoint|(design|build|create|add|write) .{0,20}\bapi\b(?! key)/, "api-design"],
+  [/(build|creat|writ|mak|add|develop|design|new|own) ?.{0,30}\bmcp\b|\bmcp\b.{0,20} from scratch|give (claude|the ai|an ai|the agent) .{0,20}\btools?\b/, "mcp-builder"],
+  [/(anthropic|claude) (api|sdk)|prompt caching/, "claude-api"],
+  [/(into|write|create|make|build|new) (a |an )?(agent |reusable |claude )?skill\b/, "skill-creator"],
+  [/architecture|refactor|(restructure|structure) (it|the code|our code|this)/, "codebase-design improve-codebase-architecture"],
+  [/why we (chose|picked|use|went)|decision record/, "addyosmani/documentation-and-adrs"],
+  [/worktree|(two|both|several) branches/, "using-git-worktrees"],
+  [/subagents?\b|parallel agents?|agents? in parallel|(several|multiple) agents/, "dispatching-parallel-agents subagent-driven-development"],
+  [/click through|(in|with|using) (a|the|my) (real )?browser|screenshots?\b/, "browse"],
+  [/\bhand.?off\b|(next|new) (session|chat) can/, "handoff"],
+  [/diagrams?\b|flow ?chart/, "gstack/diagram"],
+  [/\bplot (the|a|my|these)\b|(clean|paper|publication) figure/, "agent-research/figure-generation"],
+  [/teach me|explain how|(like|as if) i.?m (a |an )?(beginner|new|five|child)/, "teach"],
+  [/commit message/, "caveman-commit addyosmani/git-workflow-and-versioning"],
 ];
 const PROSE = /caveman|cave[ -]?mode|terse[ -]prose/;
 
@@ -77,13 +106,43 @@ export function detectCategories(task: string): string[] {
 const HINT = 8; // about two rare keywords: a skill that matches the task's own nouns can still beat an intent hint
 const PREFERRED = 1.15; // wins over a near-equal overlap
 const EXTRA = 2; // a stack or boost match
+const ON_TOPIC = 4; // for a skill about the very language or product the task names
+const OFF_TOPIC = 0.4; // for one about a language or product the task does not mention
+/** For suggestions on every message: a few, and none when nothing really fits. */
+export const SUGGEST = { limit: 3, atLeast: 7 };
 // Words that say what to do and not what about (stemmed): they match hundreds of skills.
 const VERBS = new Set(["mak", "creat", "writ", "add", "build", "new", "set", "up", "get", "want", "need", "help", "pleas", "some"]);
+// Words of any conversation. They are rare among the skills, so that they would weigh the most, and say nothing.
+const TALK = words(`all almost already also although always am another any anybody anymore anyone anything around away back bad because been
+  before being best better between big bit both but came can cannot come comes could couldn day days did didn different do does doesn doing done
+  don down during each early either else enough even ever every everybody everyone everything everywhere exactly far few fine first found
+  full fully gave give gives go goes going gone good got great had happen happens hard has hasn have haven having he hello her here hey hi him his hour
+  hours however if instead isn just keep keeps kept kind knew know known large last late later least left less let like little ll long look
+  looks lot made many may maybe mean means meant might mind minute month months more morning most mostly much must myself never next nice night no
+  nobody none nor not nothing now off often oh ok okay old once one only other others ourselves out over own part people perhaps person place
+  please possible probably properly put quite rather re really right said same saw say says second see seen several shall she should
+  shouldn simply since small so somebody someone something sometimes somewhere soon sorry still stuff such sure take taken takes tell than thank thanks
+  their them then there these they thing things think third those though thought three through time times today together told tomorrow
+  too took tried tries try turn two under understand until us used using usually ve very wait was wasn way ways week well went were what
+  whatever whenever where whether which while who whole whom whose why will without won wont work worked works worse would wouldn wrong
+  yeah year years yep yes yesterday yet yourself`);
+// Languages, products and trades: a skill named after one is only for tasks that mention it.
+const NICHE = words(`ios android swift swiftui kotlin compose dart flutter angular vue nuxt django laravel rails quarkus springboot jpa
+  nestjs fastapi dotnet csharp fsharp cpp golang rust perl java php prisma mybatis mysql postgres clickhouse redis godot kubernetes docker
+  terraform pytorch cisco homelab netmiko bgp healthcare hipaa defi evm prediction ito x402 visa yoruba bengali energy logistics customs carrier
+  inventory returns videodb manim remotion gbrain ecc hermes openclaw nanoclaw deepseek nasiko uncloud ubicloud tinystruct mle
+  recsys openalex pubmed uspto gget latex react nextjs vite bun typescript python taste ck jira slack caveman cavecrew ponytail superpowers
+  poteto gstack codex benchmark models llm trading esign mailtrap fal exa roundhouse blender liquid foundation solidity nodejs`);
+/** Other words for a niche. */
+const ALSO: Record<string, string[]> = {
+  ios: ["iphon", "ipad"], postgr: ["postgresql", "sql"], golang: ["go"], csharp: ["c"], cpp: ["c"], nextj: ["next"], docker: ["container", "containeriz"],
+};
 // Other names for what a skill is called.
 const SAME: [RegExp, string][] = [[/\bend[ -]to[ -]end\b/g, "e2e"], [/\bexcel\b/g, "excel xlsx"]];
 
 let seen = -1;
-let df = new Map<string, number>();
+let df = new Map<string, number>(); // skills that have the word
+let rare = new Map<string, number>(); // long-tail entries that have it
 let average = 1;
 
 function stats() {
@@ -96,6 +155,10 @@ function stats() {
     for (const w of s.words) df.set(w, (df.get(w) ?? 0) + 1);
   }
   average = total / (skills.size || 1);
+  if (rare.size) return; // the long tail is read once, at start
+  for (const e of aas.values()) {
+    for (const w of words(`${e.id} ${e.description ?? ""}`)) rare.set(w, (rare.get(w) ?? 0) + 1);
+  }
 }
 
 // Learning from use (src/learn.ts gives the strengths, -1 to 1).
@@ -106,17 +169,24 @@ const IGNORED = 0.1; // the most that offers nobody took up can cost
 
 export type Learned = { strength: number; here?: boolean };
 export type RouteOptions = {
-  limit?: number; stack?: string[]; boost?: string[];
+  limit?: number;
+  /** Only skills with a score this good, and none far behind the best: for suggestions nobody asked for. */
+  atLeast?: number; stack?: string[]; boost?: string[];
   learned?: Map<string, Learned>; onPick?: (chosen: Skill[]) => void;
 };
 type Match = { s: Skill; score: number; base: number; use: number; spelled: boolean; hinted: boolean };
 
 const askedWords = (text: string) => words(SAME.reduce((t, [from, to]) => t.replace(from, to), text));
 
-/** How much a word says about a task: the rarer among the skills, the more. */
+/**
+ * How much a word says about a task: the rarer among the skills, the more. The thousands of long-tail descriptions are
+ * counted too, so that an everyday word ("message", "clean") does not weigh a lot just because few skills here use it.
+ */
 export function weight(word: string) {
   stats();
-  return Math.log(1 + (skills.size + 1) / ((df.get(word) ?? 0) + 1));
+  const here = (skills.size + 1) / ((df.get(word) ?? 0) + 1);
+  const everywhere = (skills.size + aas.size + 1) / ((df.get(word) ?? 0) + (rare.get(word) ?? 0) + 1);
+  return Math.log(1 + Math.min(here, everywhere));
 }
 
 let longtail: Set<string> | undefined; // words in the long tail's skill names: topics no routed skill may cover
@@ -127,7 +197,7 @@ export function taskWords(task: string) {
   stats();
   longtail ??= words([...aas.keys()].join(" "));
   const baseWords = [...askedWords(task.toLowerCase())]
-    .filter((w) => w.length > 1 && !VERBS.has(w) && !/^\d+$/.test(w) && (df.has(w) || longtail!.has(w)))
+    .filter((w) => w.length > 1 && !VERBS.has(w) && !TALK.has(w) && !/^\d+$/.test(w) && (df.has(w) || longtail!.has(w)))
     .slice(0, 35);
   const cats = detectCategories(task).map((c) => `cat:${c}`);
   return [...new Set([...baseWords, ...cats])].slice(0, 40);
@@ -145,6 +215,12 @@ function learn(matches: Match[]) {
       if (!m.spelled && m.score > m.base && m.base <= named.base && m.score >= named.base) m.score = named.base - 1e-9;
     }
   }
+}
+
+/** Whether the task spells out a skill's whole name. One made of everyday words ("wait-what") has to stand there as is. */
+function names(s: Skill, asked: Set<string>, text: string) {
+  if (!s.slugWords.size || ![...s.slugWords].every((w) => asked.has(w))) return false;
+  return ![...s.slugWords].every((w) => TALK.has(w) || VERBS.has(w)) || text.includes(base(s)) || text.includes(base(s).replaceAll("-", " "));
 }
 
 /** Every matching skill, best first. */
@@ -165,12 +241,13 @@ function rank(task: string, { stack = [], boost = [], learned }: RouteOptions) {
     let keywords = 0;
     const boostWords = TRIGGER_BOOSTS[s.slug] ? words(TRIGGER_BOOSTS[s.slug]!.join(" ")) : undefined;
     for (const w of asked) {
+      if (TALK.has(w)) continue;
       if (s.words.has(w)) keywords += weight(w) * (VERBS.has(w) ? 0.3 : s.slugWords.has(w) ? 2 : 1);
       else if (boostWords?.has(w)) keywords += weight(w) * 0.9;
     }
     const hint = bonus.get(s.slug) ?? 0;
     const use = s.explicit ? 0 : learned?.get(s.slug)?.strength ?? 0; // explicit-only skills are never learned in
-    const spelled = s.slugWords.size > 0 && [...s.slugWords].every((w) => asked.has(w));
+    const spelled = names(s, asked, text);
     if (hint + keywords < 2) { // a single very common word is not a match
       if (use >= OFTEN) matches.push({ s, score: 0, base: 0, use, spelled, hinted: false });
       continue;
@@ -180,6 +257,9 @@ function rank(task: string, { stack = [], boost = [], learned }: RouteOptions) {
     // A task that spells out a skill's whole name ("database migrations") means that skill.
     if (s.slugWords.size > 1 && spelled) score += HINT;
     if (s.preferred) score *= PREFERRED;
+    const niche = [...s.slugWords].filter((w) => NICHE.has(w));
+    if (niche.some((w) => asked.has(w))) score += ON_TOPIC;
+    else if (niche.length && !hint && !niche.some((w) => tech.has(w) || ALSO[w]?.some((n) => asked.has(n)))) score *= OFF_TOPIC;
     if ([...tech].some((w) => s.words.has(w))) score += EXTRA;
     if (boost.includes(s.source)) score += EXTRA;
     matches.push({ s, score, base: score, use, spelled, hinted: hint > 0 });
@@ -215,6 +295,7 @@ function pick(task: string, options: RouteOptions) {
   const threshold = Math.max(4, top * 0.65);
 
   for (const { s, score, hinted, spelled } of ranked) {
+    if (options.atLeast && !(score >= Math.max(options.atLeast, top * 0.5))) break; // the rest score lower still
     const close = options.limit !== undefined || !chosen.length || spelled || hinted || score >= threshold;
     if (chosen.length < max && close && !conflicts(s)) chosen.push(s);
     else rest.push(s);

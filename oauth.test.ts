@@ -501,3 +501,17 @@ test("without GitHub settings the key page is unchanged and GitHub is never call
   }
   expect(called).toBe(0);
 });
+
+test("client() tells signed-in clients apart, the same after a refresh", async () => {
+  const who = (bearer: string) => oauth.client(request("/mcp", { method: "POST", headers: { authorization: `Bearer ${bearer}` } }));
+  const signIn = async (name: string) => {
+    const { client_id } = await client("none", name);
+    return { client_id, tokens: await body(form("/token", codeGrant(client_id, await approve(client_id)))) };
+  };
+  const [a, b] = [await signIn("One"), await signIn("Two")];
+  const refresh = { grant_type: "refresh_token", refresh_token: a.tokens.refresh_token, client_id: a.client_id };
+  const again = await body(form("/token", refresh));
+  expect(who(again.access_token)).toBe(who(a.tokens.access_token));
+  expect(new Set([who(a.tokens.access_token), who(b.tokens.access_token), who(TOKEN)]).size).toBe(3);
+  expect(who(TOKEN)).not.toContain(TOKEN);
+});

@@ -11,7 +11,7 @@ import * as z from "zod";
 // First: it reads .env (HTTP only) before the catalog looks at the environment.
 import { servers } from "./src/packs";
 import { autoIngestRouteTurn, projectProfile, registerMemory } from "./src/memory/register";
-import { localRoute, noteRead, noteSearch, statsText } from "./src/learn";
+import { localRoute, noteRead, noteSearch, remoteRead, remoteRoute, remoteSearch, remoteStats, statsText } from "./src/learn";
 import { registerProxy } from "./src/proxy/register";
 import {
   aas, fsList, lookupRef, missing, readRef, readSkill, refresh, refs, searchLongtail, skills, sources, warnings,
@@ -27,8 +27,13 @@ const HERE = import.meta.dir;
 const HTTP = import.meta.main && process.argv.includes("--http");
 
 // ---- MCP server ----
-export function createServer({ local }: { local: boolean }) {
-  const server = new McpServer({ name: "astral-router", title: "Astral Router", version: "1.0.0" });
+const INSTRUCTIONS = "A library of skills: working instructions for coding, design, research, writing and documents. " +
+  "Before a task that takes more than a quick answer, call route_task with what the user wants, then read_skill for the ones that fit and follow them. " +
+  "Skip it for small talk and simple questions.";
+
+/** client: who signed in, for a remote one. What it opens is learned from under that name only. */
+export function createServer({ local, client = "remote" }: { local: boolean; client?: string }) {
+  const server = new McpServer({ name: "astral-router", title: "Astral Router", version: "1.0.0" }, { instructions: INSTRUCTIONS });
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
@@ -38,19 +43,19 @@ export function createServer({ local }: { local: boolean }) {
   let routeTurnCounter = 0;
 
   const names = z.array(z.string().min(1).max(50)).max(20).optional();
-  // Only local clients may name a folder, and only they are learned from.
+  // Only local clients may name a folder. A remote one can name a project this PC already knows, and nothing else.
   const asked = z.object({ task: z.string().min(1).max(4000), limit: z.number().int().min(1).max(10).optional(), stack: names, boost: names });
   server.registerTool("route_task", {
     description: "Find all non-competing skills (and PC/REA bridge + Cortex memory routes) that fit a task. Returns every relevant skill with the path to pass to read_skill, " +
       "plus category telemetry and alternatives. stack: technologies in use. boost: packs to favour." +
-      (local ? " cwd: the project folder, so its stack and what was useful there count." : ""),
-    inputSchema: local ? asked.extend({ cwd: z.string().min(1).max(1000).optional() }) : asked,
+      (local ? " cwd: the project folder, so its stack and what was useful there count."
+        : " project: the name of the user's project this is for, when they said one, so what was useful there counts."),
+    inputSchema: local ? asked.extend({ cwd: z.string().min(1).max(1000).optional() })
+      : asked.extend({ project: z.string().min(1).max(100).optional() }),
     annotations,
-  }, async ({ task, ...options }) => {
-    const output = localRoute(task, options);
-    const slug = local && "cwd" in options && typeof options.cwd === "string"
-      ? projectProfile(options.cwd)?.slug
-      : undefined;
+  }, async ({ task, ...options }: z.infer<typeof asked> & { cwd?: string; project?: string }) => {
+    const output = local ? localRoute(task, options) : remoteRoute(task, options, client);
+    const slug = local && options.cwd ? projectProfile(options.cwd)?.slug : undefined;
     autoIngestRouteTurn(proxyManager, routerSessionId, routeTurnCounter++, task, output, slug);
     return reply(output);
   });
@@ -71,7 +76,8 @@ export function createServer({ local }: { local: boolean }) {
     annotations,
   }, async ({ path, startLine, endLine }) => {
     const text = readSkill(path, startLine, endLine);
-    noteRead(path);
+    if (local) noteRead(path);
+    else remoteRead(path, client);
     return reply(text);
   });
 
@@ -86,7 +92,8 @@ export function createServer({ local }: { local: boolean }) {
     inputSchema: z.object({ query: z.string().min(1).max(200), limit: z.number().int().min(1).max(15).default(5) }),
     annotations,
   }, async ({ query, limit }) => {
-    noteSearch(query);
+    if (local) noteSearch(query);
+    else remoteSearch(query, client);
     return reply(searchLongtail(query, limit));
   });
 
@@ -122,7 +129,7 @@ export function createServer({ local }: { local: boolean }) {
     description: "What skill routing has learned across your devices: top skills per project/category, learned and uncovered topics, event counts.",
     inputSchema: local ? z.object({ cwd: z.string().min(1).max(1000).optional() }) : z.object({}),
     annotations,
-  }, async (args: { cwd?: string }) => reply(statsText(local ? args.cwd : undefined)));
+  }, async (args: { cwd?: string }) => reply(local ? statsText(args.cwd) : remoteStats(client)));
   // ======== UNIFIED MEMORY (routes through astral-cortex with graceful fallback) ========
   if (local) {
     registerMemory(server, proxyManager);
@@ -163,16 +170,19 @@ async function serveHttp() {
   if (taken) fail("the port is already in use");
   // Quick tunnels do not carry event streams, so both protocol eras answer with plain JSON.
   // The SDK's built-in 2025-era fallback always streams, hence the separate branch below.
-  const remote = () => createServer({ local: false });
-  const modern = createMcpHandler(remote, { legacy: "reject", responseMode: "json", maxRequestBodySize });
+  const remote = (client?: string) => createServer({ local: false, client });
+  const modern = createMcpHandler(({ authInfo }) => remote(authInfo?.clientId), { legacy: "reject", responseMode: "json", maxRequestBodySize });
 
   async function mcp(request: Request) {
     const denied = oauth.guard(request);
     if (denied) return denied;
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
-    if (!(await isLegacyRequest(request, undefined, { maxRequestBodySize }))) return modern.fetch(request);
+    const client = oauth.client(request);
+    if (!(await isLegacyRequest(request, undefined, { maxRequestBodySize }))) {
+      return modern.fetch(request, { authInfo: { token: "", clientId: client, scopes: [] } });
+    }
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    const server = remote();
+    const server = remote(client);
     await server.connect(transport);
     try {
       return await transport.handleRequest(request);

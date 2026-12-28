@@ -10,7 +10,7 @@ import { createServer } from "../server";
 import { aas, readSkill, skills, words } from "./catalog";
 import {
   adjustments, forget, learnedRoute, localRoute, MAX_EVENTS, noteRead, noteSearch, rebuild, rebuildIfDue, recordRead, recordRoute,
-  statsText,
+  remoteRead, remoteRoute, remoteSearch, statsText,
 } from "./learn";
 import { closeDb, db, MIGRATIONS } from "./memory/db";
 import { registerProject } from "./memory/projects";
@@ -146,8 +146,8 @@ test("a read takes the words and project of the route within 30 minutes", () => 
   ]);
 });
 
-async function call(local: boolean, name: string, args: object) {
-  const server = createServer({ local });
+async function call(local: boolean, name: string, args: object, client?: string) {
+  const server = createServer({ local, client });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   const response = await transport.handleRequest(new Request("http://localhost/mcp", {
@@ -185,7 +185,78 @@ test("network-wide learning works over authenticated HTTP and on this PC (where 
   expect(stats).toContain("harvest-marmalade (6 uses");
 });
 
-test("ASTRAL_LEARNING=off records and applies nothing", () => {
+test("remote clients do not mix: a read belongs to the route of the client that made it", async () => {
+  await call(false, "route_task", { task: "zorbflux gaskets" }, "phone");
+  await call(false, "route_task", { task: "vexillum marmalade" }, "laptop");
+  await call(false, "read_skill", { path: "zorb-widget" }, "phone");
+  await call(false, "read_skill", { path: "harvest-marmalade" }, "laptop");
+  await call(false, "read_skill", { path: "plinth-gadget" }, "tablet"); // it asked for nothing
+  expect(rows("kind = 'read'").map((e) => [e.skills, e.words])).toEqual([
+    ["zorb-widget", "zorbflux gasket"], ["harvest-marmalade", "vexillum marmalad"], ["plinth-gadget", ""],
+  ]);
+});
+
+test("two chats of one remote client: a read belongs to the route that offered the skill", async () => {
+  await call(false, "route_task", { task: "zorbflux gaskets" }, "phone");
+  await call(false, "route_task", { task: "vexillum marmalade" }, "phone");
+  await call(false, "read_skill", { path: "zorb-widget" }, "phone");
+  expect(rows("kind = 'read'").map((e) => [e.skills, e.words])).toEqual([["zorb-widget", "zorbflux gasket"]]);
+});
+
+test("a remote client's work is filed under the project it names, never under the server's own folder", async () => {
+  const dir = join(root, "Quokka-Atlas");
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  registerProject(dir);
+  const own = registerProject(process.cwd())?.slug;
+  await call(false, "route_task", { task: TASK }, "phone");
+  await call(false, "read_skill", { path: "zorb-widget" }, "phone");
+  await call(false, "route_task", { task: TASK, project: "quokka atlas" }, "phone");
+  await call(false, "read_skill", { path: "plinth-gadget" }, "phone");
+  await call(false, "route_task", { task: `${TASK} in Quokka Atlas` }, "phone"); // named in the task itself
+  await call(false, "route_task", { task: TASK, project: "no such project" }, "phone");
+  const projects = rows().map((e) => e.project);
+  expect(projects).toEqual(["~remote", "~remote", "quokka-atlas", "quokka-atlas", "quokka-atlas", "~remote"]);
+  expect(projects).not.toContain(own);
+  expect(await call(false, "routing_stats", {}, "phone")).not.toContain(root);
+});
+
+test("what this PC learned reaches a remote client, and the other way round", async () => {
+  use("harvest-marmalade", 12, A, TASK, Date.now() - HOUR);
+  expect(await call(false, "route_task", { task: TASK, limit: 2 }, "phone")).toContain("read_skill path: harvest-marmalade");
+  forget();
+  for (let i = 0; i < 24; i++) {
+    const at = Date.now() - (i + 1) * HOUR;
+    remoteRoute(TASK, {}, "phone", at);
+    remoteRead("harvest-marmalade", "phone", at + 1000);
+  }
+  expect(rows("kind = 'read'").length).toBe(24);
+  expect(picks(A, TASK, Date.now())).toContain("harvest-marmalade");
+});
+
+test("a local read without a project never takes a remote client's words", () => {
+  remoteRoute(TASK, {}, "phone", T0);
+  recordRead("zorb-widget", undefined, [], T0 + 1000);
+  expect(rows("kind = 'read'").map((e) => [e.project, e.words])).toEqual([["", ""]]);
+});
+
+test("ASTRAL_REMOTE_LEARNING=off leaves remote clients out, and only them", async () => {
+  use("harvest-marmalade", 12, A, TASK, Date.now() - HOUR);
+  const n = rows().length;
+  process.env.ASTRAL_REMOTE_LEARNING = "off";
+  try {
+    expect(await call(false, "route_task", { task: TASK, limit: 2 }, "phone")).toBe(routeText(TASK, { limit: 2 }));
+    await call(false, "read_skill", { path: "zorb-widget" }, "phone");
+    expect(rows().length).toBe(n);
+    expect(await call(false, "routing_stats", {}, "phone")).toContain("off for remote clients");
+    localRoute(TASK, { limit: 2 });
+    noteRead("zorb-widget");
+    expect(rows().length).toBe(n + 2);
+  } finally {
+    delete process.env.ASTRAL_REMOTE_LEARNING;
+  }
+});
+
+test("ASTRAL_LEARNING=off records and applies nothing", async () => {
   use("harvest-marmalade", 6);
   const n = rows().length;
   process.env.ASTRAL_LEARNING = "off";
@@ -193,6 +264,8 @@ test("ASTRAL_LEARNING=off records and applies nothing", () => {
     expect(learnedRoute(TASK, { limit: 2 }, A, "tool", (o) => routeText(TASK, o), T0)).toBe(routeText(TASK, { limit: 2 }));
     noteRead("zorb-widget");
     expect(localRoute(TASK, { limit: 2 })).toBe(routeText(TASK, { limit: 2 }));
+    await call(false, "route_task", { task: TASK }, "phone");
+    await call(false, "read_skill", { path: "zorb-widget" }, "phone");
     expect(rows().length).toBe(n);
     expect(statsText()).toContain("Learning is off");
   } finally {
@@ -219,8 +292,11 @@ test("no prompt text reaches the database, from the hook or the server", async (
   localRoute(prompt, { cwd: app });
   noteSearch(prompt);
   noteRead("plinth-gadget");
+  remoteRoute(prompt, { project: prompt }, "phone");
+  remoteSearch(prompt, "phone");
+  remoteRead("plinth-gadget", "phone");
   rebuild();
-  expect(rows().map((e) => e.kind)).toEqual(["route", "route", "read"]);
+  expect(rows().map((e) => e.kind)).toEqual(["route", "route", "read", "route", "read"]);
   expect(rows()[0]).toMatchObject({ project: "private" });
   expect(rows()[0].words.split(" ")).toContain("zorbflux");
   // open connections, so the write-ahead log is still there

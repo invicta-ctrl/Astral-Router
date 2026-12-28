@@ -1,6 +1,8 @@
 // Deterministic routing accuracy benchmark & multi-skill / subagent verification (0 LLM calls).
-import { route, routeText } from "../src/router";
+import { skills } from "../src/catalog";
+import { route, routeText, SUGGEST } from "../src/router";
 import { CONFLICT_GROUPS } from "../src/synergies";
+import { HELD, score, TUNE } from "./routing-cases";
 
 type Case = {
   name: string;
@@ -87,5 +89,14 @@ for (const c of CASES) {
   }
 }
 
-console.log(`\nRouting benchmark: ${CASES.length - failed}/${CASES.length} passed`);
+/** Skills among the suggestions for a task in the words of their own description. */
+const reachable = [...skills.values()].filter((s) => !s.explicit && s.description);
+const reached = reachable.filter((s) => route(s.description.slice(0, 300), SUGGEST).includes(s)).length;
+console.log(`\nOwn description: ${reached}/${reachable.length} skills suggested for a task in their own words`);
+for (const [name, cases] of [["tuned on", TUNE], ["kept aside", HELD]] as const) {
+  const r = score(cases);
+  console.log(`Everyday requests (${name}): first ${r.first}/${r.total}, suggested ${r.suggested}/${r.total}, route_task ${r.routed}/${r.total}, ` +
+    `${r.shown.toFixed(1)} shown on average, quiet on small talk ${r.quiet}/${r.smallTalk}`);
+}
+console.log(`Routing benchmark: ${CASES.length - failed}/${CASES.length} passed`);
 if (failed > 0) process.exit(1);

@@ -24,9 +24,11 @@ Fast, deterministic zero-LLM skill router, drop-in `custom/` skills loader, and 
 ```
 
 ## What It Does
-- **Zero-LLM Skill Routing (`route_task`):** Scores installed skill packs and drop-in custom skills in milliseconds with smoothed BM25+ IDF, synergy chains, and conflict suppression.
+- **Zero-LLM Skill Routing (`route_task`):** Scores installed skill packs and drop-in custom skills in milliseconds with smoothed BM25+ IDF, synergy chains, and conflict suppression. Each skill's score comes from its name and description, weighed against the task: rare words count most, conversation words not at all, and a skill for one language or product is held back unless the task or the project is about it.
 - **Drop-In Custom Skills (`custom/`):** Drop any `<skill-name>/SKILL.md` into `custom/` and Astral Router hot-reloads and routes it automatically—no `packs.json` edits required.
 - **Unified Memory Proxy (`src/memory/register.ts`):** Routes `memory_save` (Scenario A -> `kept` shelf) and `memory_search` straight to [Astral Cortex](https://github.com/invicta-ctrl/Astral-Cortex), enforces fail-closed `READING_OFF` / `WRITING_OFF` / `PERMISSION_DENIED` short-circuits with zero fallback leakage, and fires non-blocking Scenario B session auto-ingest onto the `saved` shelf.
+- **Learning From Use (`src/learn.ts`):** Which skills are opened for which kind of task nudges later suggestions, by at most 30% of the best score. The log holds words from the skill catalog and skill names, never the task text. `routing_stats` shows it.
+- **The Same Learning for Remote Clients:** A signed-in client on another device, such as a phone, adds to the same log and gets the same suggestions. Its requests are kept apart from other clients', and `route_task` takes an optional `project` name, because a remote client has no folder. Turn it off with `ASTRAL_REMOTE_LEARNING=off`, or turn all learning off with `ASTRAL_LEARNING=off`.
 - **Local Env Overrides:** Uses `${ASTRAL_BRIDGE_DIR}` and `${ASTRAL_EXTRA_ALLOW_ROOTS}` so no personal paths are hardcoded in `packs.json`.
 
 ## Quickstart
@@ -34,6 +36,7 @@ Fast, deterministic zero-LLM skill router, drop-in `custom/` skills loader, and 
 bun install --frozen-lockfile
 bun test src/cortex-and-custom.test.ts
 ASTRAL_CORTEX_DISABLED=1 bun test src/memory/memory.test.ts src/proxy/proxy.test.ts
+bun run audit-routing   # with the packs installed: how often everyday requests get a skill that fits
 ```
 
 See [SECURITY.md](SECURITY.md) for security boundaries and reporting.
