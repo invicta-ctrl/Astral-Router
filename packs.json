@@ -138,6 +138,7 @@
         "--allow-root",
         "${ASTRAL_ROOT}/mcps",
         "${ASTRAL_EXTRA_ALLOW_ROOTS}",
+        "--all-drives",
         "--tool-mode",
         "full",
         "--write",
