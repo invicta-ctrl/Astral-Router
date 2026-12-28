@@ -41,7 +41,8 @@ if (registryPath) {
     if (srv.id === "astral-router") continue; // router does not proxy itself
     if (Object.hasOwn(packsRaw.servers, srv.id)) continue;
     if (!srv.transport?.includes("stdio") || !srv.runtime || !srv.repoPath || !srv.entry) continue;
-    const entryPath = join(srv.repoPath, srv.entry).replace(/\\/g, "/");
+    const repoPath = srv.repoPath.replace(/\$\{ASTRAL_ROOT\}/g, "${ASTRAL_ROOT}");
+    const entryPath = `${repoPath.replace(/\\/g, "/").replace(/\/+$/, "")}/${srv.entry.replace(/\\/g, "/")}`;
     packsRaw.servers[srv.id] = {
       command: srv.runtime,
       args: [entryPath, ...(srv.args ?? [])],

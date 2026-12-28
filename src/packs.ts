@@ -69,7 +69,9 @@ export function loadPacks(file = PACKS_FILE) {
   for (const [name, entry] of Object.entries(data.servers ?? {})) {
     const parsed = ServerEntry.safeParse(entry);
     if (parsed.success) {
-      const bridgeDir = (process.env.ASTRAL_BRIDGE_DIR || "D:/Documents/Projects/Astral/bridge").replace(/\\/g, "/");
+      const astralRoot = (process.env.ASTRAL_ROOT || resolve(REPO, "..")).replace(/\\/g, "/");
+      const projectsRoot = (process.env.ASTRAL_PROJECTS_ROOT || resolve(REPO, "..", "..")).replace(/\\/g, "/");
+      const bridgeDir = (process.env.ASTRAL_BRIDGE_DIR || `${astralRoot}/bridge`).replace(/\\/g, "/");
       const expandedArgs: string[] = [];
       for (const arg of parsed.data.args) {
         if (arg === "${ASTRAL_EXTRA_ALLOW_ROOTS}") {
@@ -81,7 +83,12 @@ export function loadPacks(file = PACKS_FILE) {
             expandedArgs.push("--allow-root", extra);
           }
         } else {
-          expandedArgs.push(arg.replace(/\$\{ASTRAL_BRIDGE_DIR\}/g, bridgeDir));
+          expandedArgs.push(
+            arg
+              .replace(/\$\{ASTRAL_BRIDGE_DIR\}/g, bridgeDir)
+              .replace(/\$\{ASTRAL_ROOT\}/g, astralRoot)
+              .replace(/\$\{ASTRAL_PROJECTS_ROOT\}/g, projectsRoot),
+          );
         }
       }
       servers[name] = { ...parsed.data, args: expandedArgs };

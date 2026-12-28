@@ -132,11 +132,11 @@
         "run",
         "${ASTRAL_BRIDGE_DIR}/server.ts",
         "--root",
-        "D:/Documents/Projects",
+        "${ASTRAL_PROJECTS_ROOT}",
         "--allow-root",
-        "D:/Documents/Projects",
+        "${ASTRAL_PROJECTS_ROOT}",
         "--allow-root",
-        "D:/Documents/Projects/Astral/mcps",
+        "${ASTRAL_ROOT}/mcps",
         "${ASTRAL_EXTRA_ALLOW_ROOTS}",
         "--tool-mode",
         "full",
@@ -150,7 +150,7 @@
     "astral-cortex": {
       "command": "node",
       "args": [
-        "D:/Documents/Projects/Astral/cortex/dist/src/cli.js",
+        "${ASTRAL_ROOT}/cortex/dist/src/cli.js",
         "mcp"
       ],
       "description": "Astral Cortex local-first cryptographic memory engine: Two Shelves (kept/saved), Scenario A research save, Scenario B session ingest, zero-AI FTS5 search, Living Folios, and Memoria 3D Neural Spine IPC"
