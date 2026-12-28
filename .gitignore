@@ -31,3 +31,7 @@
 **/.env
 **/.env.*
 **/cloudflared*.yml
+
+# Local Cloudflare Worker config with account/database IDs and custom domain
+worker/wrangler.toml
+worker/.wrangler/
