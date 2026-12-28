@@ -1,5 +1,5 @@
 // Task routing: facet-aware scoring, complementary synergy chains, conflict suppression, and subagent role delegation.
-import { aas, refresh, type Skill, skills, version, words } from "./catalog";
+import { aas, readSkill, refresh, searchLongtail, type Skill, skills, version, words } from "./catalog";
 import { loadPacks, type ServerConfig } from "./packs";
 import { readManifest, type Manifest } from "./proxy/register";
 import { CONFLICT_GROUPS, SUBAGENT_ROLES, SYNERGIES, TRIGGER_BOOSTS } from "./synergies";
@@ -71,17 +71,18 @@ const PROSE = /caveman|cave[ -]?mode|terse[ -]prose/;
 const CATEGORIES: [RegExp, string][] = [
   [/\bplan(ning)?\b|\bspec\b|roadmap|brainstorm|requirements|tickets|design doc/, "planning"],
   [/research|investigat|compare|analy[sz]|survey|explore|what.?s working/, "research"],
-  [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace|diagnos/, "debugging"],
-  [/\btdd\b|test[- ]driven|unit tests?|\be2e\b|playwright|coverage/, "testing"],
+  [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace|diagnos|\bfix(es|ed|ing)?\b|\berrors?\b|timeout|outage|\b530\b|watchdog|troubleshoot|incident|recover/, "debugging"],
+  [/\btdd\b|test[- ]driven|unit tests?|\btests?\b|\be2e\b|playwright|pytest|vitest|coverage|verif(y|ication)|regression/, "testing"],
   [/\bui\b|\bux\b|front.?end|dashboard|landing page|web ?site|web ?page|accessib|a11y|css/, "design"],
-  [/secur|vulnerab|secrets?\b|authenticat|authoriz|oauth|owasp/, "security"],
-  [/code review|review.*(diff|\bpr\b|pull request)|bloat|tech(nical)? debt|refactor/, "review"],
-  [/\bship\b|deploy|release|open a pr\b|pull request/, "shipping"],
-  [/architecture|system design|domain model|schema/, "architecture"],
+  [/secur|vulnerab|secrets?\b|authenticat|authoriz|oauth|owasp|harden(ing)?|\bleak(s|ed|ing)?\b|\bpii\b|credential|token|redac|sanitize/, "security"],
+  [/code review|review.*(diff|\bpr\b|pull request|changes|code)|\bdiffs?\b|inspect.*(diff|changes|code|file)|bloat|tech(nical)? debt|refactor|\bdirty\b|\baudit\b/, "review"],
+  [/\bship\b|deploy|release|open a pr\b|pull request|\bprs?\b|\bcommit(s|ted|ting)?\b|\bpush(ed|ing)?\b|\bbranch(es)?\b|\bmerge\b|worktree|sync.*repo/, "shipping"],
+  [/architecture|system design|domain model|schema|router|routing|classifier|pipeline|\bmcp\b|plugin|adapter/, "architecture"],
   [/\bpc\b|on my (pc|computer|machine)|local (file|repo|workspace|folder|git)|astral[- ]?bridge|handoff|pro[- ]?context/, "pc-bridge"],
   [/\brea\b|reverse engineer|ghidra|jadx|\bapk\b|decompile|disassembl|binary analysis/, "rea"],
   [/save (this|research|memory|note)|research.{0,24}save|remember|recall|personal context|past chats?|previous (chat|session|conversation)|astral[- ]?cortex|folio|engram/, "memory"],
 ];
+const CODING_FALLBACK_RE = /implement|coding|\bcode\b|script|function|module|class|\bcli\b|endpoint|feature|widen|improve|optimi[sz]|automate|hook|daemon|skill/;
 
 const DELEGATE_RE = /\bsubagents?\b|parallel agents?|delegate|orchestrat|multi[- ]?agent|team of agents|wave/i;
 
@@ -90,18 +91,21 @@ const FACET_ANCHORS: Record<string, string[]> = {
   planning: ["writing-plans", "brainstorming", "to-spec"],
   research: ["research-deep", "research-report", "literature-review", "research-workflow"],
   debugging: ["systematic-debugging"],
-  testing: ["test-driven-development"],
+  testing: ["test-driven-development", "verification-before-completion"],
   design: ["ui-ux-pro-max", "hallmark", "impeccable", "taste-skill", "accessibility-engineering"],
   security: ["security-review"],
   review: ["review", "ponytail-audit", "ponytail-debt"],
-  shipping: ["gstack-ship", "verification-before-completion"],
-  architecture: ["codebase-design", "improve-codebase-architecture"],
+  shipping: ["addyosmani/git-workflow-and-versioning", "gstack-ship", "verification-before-completion"],
+  architecture: ["codebase-design", "improve-codebase-architecture", "mcp-builder"],
+  coding: ["verification-before-completion", "ponytail-audit"],
 };
 
 export function detectCategories(task: string): string[] {
   const text = task.toLowerCase();
   const out: string[] = [];
   for (const [pattern, cat] of CATEGORIES) if (pattern.test(text)) out.push(cat);
+  const hasDomainCat = out.some((c) => c !== "pc-bridge" && c !== "rea" && c !== "memory");
+  if (!hasDomainCat && CODING_FALLBACK_RE.test(text)) out.push("coding");
   return out;
 }
 
@@ -180,6 +184,8 @@ export type RouteOptions = {
   /** Optional overrides for manifest-driven MCP matching (defaults to packs.json + tool-manifest.json). */
   mcpServers?: Record<string, Pick<ServerConfig, "description">>;
   manifest?: Manifest;
+  /** Auto-inline the primary matched skill's instructions inside routeText() (default: true). */
+  inlinePrimary?: boolean;
 };
 type Match = { s: Skill; score: number; base: number; use: number; spelled: boolean; hinted: boolean };
 
@@ -289,13 +295,14 @@ function competes(a: Skill, b: Skill): boolean {
   return union > 0 && shared / union >= 0.5;
 }
 
-/** Pick all distinct, non-competing skills across all active facets + complementary synergy chains. */
+/** Pick a focused set of distinct, non-competing skills across active facets + complementary synergy chains. */
+const DEFAULT_MAX_PICKS = 5;
 function pick(task: string, options: RouteOptions) {
   const categories = detectCategories(task);
   const ranked = rank(task, options);
   const chosen: Skill[] = [];
   const rest: Skill[] = [];
-  const max = options.limit ?? Number.POSITIVE_INFINITY;
+  const max = options.limit ?? DEFAULT_MAX_PICKS;
   const conflicts = (s: Skill) => options.limit === undefined && chosen.some((c) => competes(c, s));
   const top = ranked.reduce((best, m) => Math.max(best, m.base), 0);
   const multiFacet = categories.filter((c) => c !== "pc-bridge" && c !== "rea").length >= 2;
@@ -310,8 +317,9 @@ function pick(task: string, options: RouteOptions) {
   }
 
   // Facet-balanced coverage: for multi-part tasks, ensure every active facet gets its best non-competing skill.
-  if (options.limit === undefined && multiFacet) {
+  if (options.limit === undefined && multiFacet && chosen.length < max) {
     for (const cat of categories) {
+      if (chosen.length >= max) break;
       const anchors = FACET_ANCHORS[cat];
       if (!anchors?.length) continue;
       if (chosen.some((c) => anchors.includes(c.slug))) continue;
@@ -326,10 +334,12 @@ function pick(task: string, options: RouteOptions) {
 
   // Complementary synergy chains: when a multi-part or workflow task picks a primary skill, pair its non-competing companion
   // if that companion also has textual/category relevance (never bloating simple 1-shot lookups).
-  if (options.limit === undefined && (multiFacet || DELEGATE_RE.test(task))) {
+  if (options.limit === undefined && (multiFacet || DELEGATE_RE.test(task)) && chosen.length < max) {
     const snapshot = [...chosen];
     for (const primary of snapshot) {
+      if (chosen.length >= max) break;
       for (const companionSlug of SYNERGIES[primary.slug] ?? []) {
+        if (chosen.length >= max) break;
         const companion = skills.get(companionSlug);
         if (!companion || chosen.includes(companion) || conflicts(companion)) continue;
         // Only pull in companions when they belong to a multi-step/delegated workflow or matched the task.
@@ -471,24 +481,105 @@ export function matchMcpServers(
   return matches.sort((a, b) => b.score - a.score).slice(0, 3);
 }
 
+const INLINE_MAX_LINES = 120;
+const INLINE_MAX_CHARS = 6000;
+
+function inlineSkillBlock(skillPath: string, totalLines?: number): string | null {
+  try {
+    let text = readSkill(skillPath, 1, INLINE_MAX_LINES);
+    let truncated = Boolean(totalLines && totalLines > INLINE_MAX_LINES);
+    if (text.length > INLINE_MAX_CHARS) {
+      text = text.slice(0, INLINE_MAX_CHARS).trimEnd();
+      truncated = true;
+    }
+    const footer = truncated
+      ? `\n\n[Truncated — call read_skill(path: "${skillPath}", startLine: ${INLINE_MAX_LINES + 1}) to load remaining instructions]`
+      : "";
+    return `## ACTIVE SKILL (AUTO-LOADED — MANDATORY, FOLLOW NOW): ${skillPath}\n${text}${footer}`;
+  } catch {
+    return null;
+  }
+}
+
 export function routeText(task: string, options: RouteOptions = {}) {
   const { chosen, also, categories } = pick(task, options);
   const mcpMatches = matchMcpServers(task, categories, options);
-  if (!chosen.length && !mcpMatches.length) {
+
+  // Automatic AAS long-tail fallback when curated primary packs have no match, followed by category anchor floor.
+  let aasFallback: Array<{ path: string; summary: string }> = [];
+  if (!chosen.length) {
+    const rawLongtail = searchLongtail(task, 3);
+    if (!rawLongtail.startsWith("No long-tail")) {
+      aasFallback = rawLongtail.split("\n")
+        .map((line) => {
+          const idx = line.indexOf(" — ");
+          return idx > 0 ? { path: line.slice(0, idx).trim(), summary: line.slice(idx + 3).trim() } : null;
+        })
+        .filter((x): x is { path: string; summary: string } => Boolean(x));
+    }
+    if (!aasFallback.length && categories.length) {
+      for (const cat of categories) {
+        const anchor = (FACET_ANCHORS[cat] ?? []).map((slug) => skills.get(slug)).find(Boolean);
+        if (anchor) {
+          chosen.push(anchor);
+          break;
+        }
+      }
+    }
+  }
+
+  if (!chosen.length && !aasFallback.length && !mcpMatches.length) {
     return "No skill matches this task. Try search_longtail for niche topics, or browse with fs_list.";
   }
   const often = (s: Skill) => {
     const use = options.learned?.get(s.slug);
     return use?.here && use.strength >= OFTEN ? " - often used in this project" : "";
   };
+
+  const primarySkill = chosen[0];
+  const primaryPath = primarySkill?.slug ?? aasFallback[0]?.path;
+  const pickSlugs = chosen.length ? chosen.map((s) => s.slug) : aasFallback.map((a) => a.path);
   const mcpTag = mcpMatches.length ? ` | mcps: ${mcpMatches.map((m) => m.server).join(", ")}` : "";
-  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${chosen.map((s) => s.slug).join(", ") || "none"}${mcpTag}]`;
-  const blocks = [header, ...chosen.map((s) => [
-    `${s.slug} (${s.source}, ${s.lines} lines)${often(s)}`,
-    `  ${s.description.length > 200 ? s.description.slice(0, 197) + "..." : s.description}`,
-    `  SKILL_ROOT: ${s.root}`,
-    `  read_skill path: ${s.slug}`,
-  ].join("\n"))];
+  const autoTag = primaryPath && options.inlinePrimary !== false ? ` | auto_loaded: ${primaryPath}` : "";
+  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${pickSlugs.join(", ") || "none"}${autoTag}${mcpTag}]`;
+
+  const blocks: string[] = [header];
+
+  // Auto-load the #1 matched skill directly inline so NO MCP client can skip using a skill.
+  if (primaryPath && options.inlinePrimary !== false) {
+    const inlined = inlineSkillBlock(primaryPath, primarySkill?.lines);
+    if (inlined) blocks.push(inlined);
+  }
+
+  // Remaining companion skills are REQUIRED (not optional suggestions).
+  const companions = chosen.slice(1);
+  if (companions.length) {
+    blocks.push(
+      `## REQUIRED COMPANION SKILLS — CALL read_skill NOW BEFORE EDITING OR ANSWERING:\n` +
+      companions.map((s) => [
+        `- ${s.slug} (${s.source}, ${s.lines} lines)${often(s)}`,
+        `  ${s.description.length > 200 ? s.description.slice(0, 197) + "..." : s.description}`,
+        `  SKILL_ROOT: ${s.root}`,
+        `  read_skill path: ${s.slug}`,
+      ].join("\n")).join("\n"),
+    );
+  } else if (aasFallback.length > 1) {
+    blocks.push(
+      `## REQUIRED COMPANION SKILLS (AAS LONG-TAIL) — CALL read_skill NOW:\n` +
+      aasFallback.slice(1).map((a) => `- ${a.path}: ${a.summary}\n  read_skill path: ${a.path}`).join("\n"),
+    );
+  }
+
+  // Preserve primary metadata line when inlinePrimary is disabled (e.g. compact callers).
+  if (options.inlinePrimary === false && chosen.length) {
+    blocks.push(...chosen.map((s) => [
+      `${s.slug} (${s.source}, ${s.lines} lines)${often(s)}`,
+      `  ${s.description.length > 200 ? s.description.slice(0, 197) + "..." : s.description}`,
+      `  SKILL_ROOT: ${s.root}`,
+      `  read_skill path: ${s.slug}`,
+    ].join("\n")));
+  }
+
   const roles = subagentPlan(task, chosen, categories);
   if (roles.length >= 2) {
     blocks.push(

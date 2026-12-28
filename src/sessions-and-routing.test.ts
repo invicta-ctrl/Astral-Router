@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { routeText } from "./router";
+import { detectCategories, route, routeText } from "./router";
+import { createServer } from "../server";
 import { cortexSessionContextReadOnly, queryCortexReadOnly } from "./memory/cortex-readonly";
 
 test("manifest-driven MCP routing discovers a mock server automatically without editing router.ts", () => {
@@ -204,4 +205,43 @@ test("Zero-token / zero-billing guard: Stop, SubagentStop, SessionEnd hooks are 
   const detachSrc = readFileSync(resolve(import.meta.dir, "..", "plugin", "hooks", "ingest-detach.js"), "utf8");
   expect(detachSrc).not.toMatch(/@anthropic-ai\/|openai|@google\/genai|\bfetch\s*\(|require\(["'](?:node:)?https?["']\)/);
   expect(detachSrc).not.toMatch(/\bspawn(?:Sync)?\s*\(\s*["'`](?:claude|gemini|codex)["'`]/);
+});
+
+test("widened category classifier avoids false general on coding, security, review, debugging, and git/shipping tasks", () => {
+  expect(detectCategories("Inspect dirty autostart.ps1 diffs, commit and push cleanly, check open PRs")).toEqual(
+    expect.arrayContaining(["review", "shipping"]),
+  );
+  expect(detectCategories("Fix HTTP 530 outage and watchdog timeout error")).toContain("debugging");
+  expect(detectCategories("Harden credential token leak and PII sanitization")).toContain("security");
+  expect(detectCategories("Widen router classifier and MCP plugin routing")).toContain("architecture");
+  expect(detectCategories("Implement a helper function to optimize script hooks")).toContain("coding");
+});
+
+test("routeText caps picks at <=5, auto-inlines the primary skill, mandates companion read_skill, and falls back to AAS long-tail", () => {
+  const complexTask =
+    "Widen category classifier, improve skill selection, fix security leak, and make route_task auto-inline primary skill instructions for any MCP client agent";
+  const picked = route(complexTask);
+  expect(picked.length).toBeGreaterThan(0);
+  expect(picked.length).toBeLessThanOrEqual(5);
+
+  const out = routeText(complexTask);
+  expect(out).not.toContain("categories: general");
+  expect(out).toContain(`auto_loaded: ${picked[0]!.slug}`);
+  expect(out).toContain(`## ACTIVE SKILL (AUTO-LOADED — MANDATORY, FOLLOW NOW): ${picked[0]!.slug}`);
+  expect(out).toContain("SKILL_ROOT:");
+  if (picked.length > 1) {
+    expect(out).toContain("## REQUIRED COMPANION SKILLS — CALL read_skill NOW BEFORE EDITING OR ANSWERING:");
+  }
+
+  // Niche domain with no primary curated match automatically loads AAS long-tail skill inline
+  const nicheOut = routeText("affectui");
+  expect(nicheOut).toContain("auto_loaded: aas/");
+  expect(nicheOut).toContain("## ACTIVE SKILL (AUTO-LOADED — MANDATORY, FOLLOW NOW): aas/");
+
+  // MCP server instructions enforce mandatory execution for any MCP client
+  const srv = createServer({ local: false });
+  const instructions = String((srv.server as any)._instructions ?? "");
+  expect(instructions).toContain("MANDATORY SKILL EXECUTION PROTOCOL");
+  expect(instructions).toContain("route_task");
+  expect(instructions).toContain("read_skill");
 });

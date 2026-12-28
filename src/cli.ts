@@ -45,7 +45,7 @@ async function route(prompt: string, cwd: string) {
     // no router, no suggestion
   }
   const parts = [
-    slugs.length && `skills that fit: ${slugs.join(", ")}: open with read_skill before starting`,
+    slugs.length && `MANDATORY skills that fit: ${slugs.join(", ")} — call route_task (auto-loads primary skill) and read_skill BEFORE acting`,
     count && `${count > 20 ? "20+" : count} relevant stored note${count === 1 ? "" : "s"} (memory_search)`,
   ].filter(Boolean);
   return parts.length ? `Astral Router: ${parts.join("; ")}.`.slice(0, 500) : "";
