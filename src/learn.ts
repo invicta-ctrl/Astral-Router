@@ -22,6 +22,10 @@ const ELSEWHERE = 0.25; // any other
 const UNPLACED = 0.5; // any project, for a remote client that named none: it may well be about that one
 /** Where remote work goes that names no project. No folder can get this name. */
 const REMOTE = "~remote";
+// Skills opened in one sitting are tied: what fires together wires together, with a ceiling and forgetting. Worked out from
+// the reads when a route asks, so there is no table to keep and no job to run.
+const STEP = 0.15; // how far one shared sitting moves a tie towards 1
+const TIED = 0.35; // shown from the third sitting: once or twice is chance
 const IGNORED_AFTER = 5; // offers of a skill nobody ever read
 const NEW_READS = 10; // or a day: when the index is rebuilt
 
@@ -153,6 +157,29 @@ export function adjustments(asked: string[], project: Profile | undefined, now =
   return learned;
 }
 
+/** Per skill, the skills opened with it again and again, the strongest first. */
+export function partners(now = Date.now()) {
+  const reads = (store().query("SELECT project, skills, at FROM events WHERE kind = 'read' ORDER BY id DESC LIMIT ?").all(RECENT) as Event[]).reverse();
+  const ties = new Map<string, { weight: number; at: number }>();
+  const sitting = new Map<string, Event[]>(); // per project, the reads of the last half hour
+  const left = (t: { weight: number; at: number } | undefined, at: number) => (t ? t.weight * fade(at - t.at) : 0);
+  for (const e of reads) {
+    const recent = (sitting.get(e.project) ?? []).filter((r) => e.at - r.at < LINK_MS && r.skills !== e.skills);
+    for (const r of recent) {
+      const key = [r.skills, e.skills].sort().join("\n");
+      const old = left(ties.get(key), e.at);
+      ties.set(key, { weight: old + STEP * (1 - old), at: e.at });
+    }
+    sitting.set(e.project, [...recent, e]);
+  }
+  const found = new Map<string, string[]>();
+  for (const [key, tie] of [...ties].filter(([, t]) => left(t, now) >= TIED).sort((a, b) => left(b[1], now) - left(a[1], now) || a[0].localeCompare(b[0]))) {
+    const [a, b] = key.split("\n") as [string, string];
+    for (const [one, other] of [[a, b], [b, a]] as const) found.set(one, [...(found.get(one) ?? []), other]);
+  }
+  return found;
+}
+
 /** Runs a route with what was learned, and records that it happened. */
 export function learnedRoute<T>(
   task: string, options: RouteOptions, project: Profile | undefined, via: "hook" | "tool",
@@ -164,6 +191,7 @@ export function learnedRoute<T>(
   const result = run({
     ...options,
     learned: quietly(() => adjustments(asked, project, now)),
+    partners: quietly(() => partners(now)),
     onPick: (chosen) => (offered = chosen.map((s) => s.slug)),
   });
   quietly(() => recordRoute(asked, project, offered, via, now));
@@ -275,6 +303,7 @@ function summary(now: number) {
   const projects = new Map<string, Map<string, Count>>();
   const topics = new Map<string, Map<string, Count>>();
   const gaps = new Map<string, Map<string, Count>>(); // word -> the long-tail skills opened for it ("" for none)
+  const missed: string[][] = []; // the topics of each request that no skill covered
   const longtail = new Map<string, Count>();
   const counts: Record<Kind, number> = { route: 0, gap: 0, read: 0 };
   for (const e of events) {
@@ -283,6 +312,7 @@ function summary(now: number) {
     const about = split(e.words).filter((w) => weight(w) >= 2); // very common words are no topic
     if (e.kind === "read") tally(inner(projects, e.project), e.skills, e, now);
     if (aas) tally(longtail, e.skills, e, now);
+    if (e.kind === "gap" || aas) missed.push(about.filter((w) => !w.startsWith("cat:")));
     for (const w of about) {
       if (e.kind === "read") tally(inner(topics, w), e.skills, e, now);
       if (e.kind === "gap" || aas) tally(inner(gaps, w), aas ? e.skills : "", e, now);
@@ -300,17 +330,38 @@ function summary(now: number) {
       .sort((a, b) => b.uses - a.uses || a.word.localeCompare(b.word))
       .slice(0, 100)
       .map((t) => [t.word, { skill: t.skill, uses: t.uses }])),
-    gaps: [...gaps]
+    gaps: subjects([...gaps]
       .map(([word, skills]) => ({
         word,
+        also: [] as string[],
         count: [...skills.values()].reduce((sum, c) => sum + c.uses, 0),
         skills: ranked(skills).map(([skill]) => skill).filter(Boolean).slice(0, 3),
       }))
-      .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word))
+      .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word)), missed)
       .slice(0, 20),
     longtail: ranked(longtail).slice(0, 20).map(([skill, c]) => ({ skill, uses: c.uses })),
   };
 }
+
+/**
+ * One subject instead of its words one by one: a word is folded into a more frequent one when they came together at least
+ * twice, and in most of its own requests. The requests are a handful of stems each, too short for topic models to be stable.
+ */
+function subjects<T extends { word: string; also: string[] }>(found: T[], missed: string[][]): T[] {
+  const heads: T[] = [];
+  for (const g of found) {
+    const mine = missed.filter((list) => list.includes(g.word));
+    const head = heads.find((h) => {
+      const together = mine.filter((list) => list.includes(h.word)).length;
+      return together >= MIN_USES && together * 2 > mine.length;
+    });
+    if (head) head.also.push(g.word);
+    else heads.push(g);
+  }
+  return heads;
+}
+
+const subject = (g: { word: string; also: string[]; count: number }) => `${[g.word, ...g.also.slice(0, 3)].join(", ")} (${g.count})`;
 
 function gapsText({ gaps, longtail }: ReturnType<typeof summary>) {
   const command = (skill: string) => {
@@ -326,7 +377,7 @@ function gapsText({ gaps, longtail }: ReturnType<typeof summary>) {
     "Rebuilt from the usage log, so edits are lost. Words are stems. Nothing is added by itself.",
     "",
     "## Uncovered topics",
-    ...gaps.map((g) => `- ${g.word} (${g.count})${g.skills.length ? `: ${g.skills.join(", ")}` : ""}`),
+    ...gaps.map((g) => `- ${subject(g)}${g.skills.length ? `: ${g.skills.join(", ")}` : ""}`),
     "",
     "## Long-tail skills opened",
     ...longtail.map((l) => `- ${l.skill} (${l.uses}): ${command(l.skill)}`),
@@ -381,7 +432,7 @@ export function statsText(cwd?: string, now = Date.now(), of?: Profile) {
     ...list(project?.slug === REMOTE ? "Top skills on remote clients (no project named)" : project ? `Top skills in ${project.slug}` : "Top skills (no project for this folder)",
       top.map((t) => `${t.skill} (${t.uses} uses, last ${t.lastUsed})`)),
     ...list("Learned topics", Object.entries(s.topics).slice(0, 15).map(([w, t]) => `${w} -> ${t.skill} (${t.uses})`)),
-    ...list("Uncovered topics", s.gaps.slice(0, 10).map((g) => `${g.word} (${g.count}) ${g.skills.join(", ")}`.trim())),
+    ...list("Uncovered topics", s.gaps.slice(0, 10).map((g) => `${subject(g)} ${g.skills.join(", ")}`.trim())),
     ...list("Long-tail skills opened", s.longtail.slice(0, 10).map((l) => `${l.skill} (${l.uses})`)),
   ].join("\n");
 }
