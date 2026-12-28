@@ -300,6 +300,17 @@ function undo() {
       const settings = parse(old, file);
       if (file === settingsFile) {
         if (!findRoute(settings)) text = addRoute(old, record.removed);
+      } else if (file === geminiSettingsFile) {
+        if (Array.isArray(settings.hooks?.SessionEnd)) {
+          settings.hooks.SessionEnd = settings.hooks.SessionEnd
+            .map(g => (g && Array.isArray(g.hooks)
+              ? { ...g, hooks: g.hooks.filter(h => !/ingest-detach\.js/.test(String(h?.command ?? ''))) }
+              : g))
+            .filter(g => !Array.isArray(g?.hooks) || g.hooks.length > 0);
+          if (settings.hooks.SessionEnd.length === 0) delete settings.hooks.SessionEnd;
+          if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
+          text = JSON.stringify(settings, null, 2) + '\n';
+        }
       } else {
         const root = spans(old);
         const i = root.items.findIndex(x => x.key === 'astral-router');

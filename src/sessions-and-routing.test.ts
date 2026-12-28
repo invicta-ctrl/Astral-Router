@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { routeText } from "./router";
@@ -83,18 +83,89 @@ test("Cortex read-only hook query reads note counts and fails closed (0 notes) w
   }
 });
 
-test("ingest-detach.js returns {} on stdout and exits 0 in <200ms", () => {
+test("ingest-detach.js returns {} in <200ms and detached child receives temp-file payload and deletes it", async () => {
   const script = resolve(import.meta.dir, "..", "plugin", "hooks", "ingest-detach.js");
-  const started = performance.now();
-  const res = spawnSync("node", [script, "claude"], {
-    input: JSON.stringify({ session_id: "test-detach-1", hook_event_name: "SessionEnd" }),
-    encoding: "utf8",
-    env: { ...process.env, ASTRAL_CORTEX_CLI: "__nonexistent_for_latency_test__" },
-  });
-  const elapsed = performance.now() - started;
-  expect(res.status).toBe(0);
-  expect(res.stdout.trim()).toBe("{}");
-  expect(elapsed).toBeLessThan(200);
+  const dir = mkdtempSync(join(tmpdir(), "router-detach-test-"));
+  const stateDir = join(dir, "state");
+  const outMarker = join(dir, "captured.json");
+  const stubCli = join(dir, "stub-cli.mjs");
+
+  writeFileSync(
+    stubCli,
+    [
+      "import { readFileSync, rmSync, writeFileSync } from 'node:fs';",
+      "const args = process.argv.slice(2);",
+      "const fileIdx = args.indexOf('--file');",
+      "const filePath = fileIdx >= 0 ? args[fileIdx + 1] : '';",
+      "const del = args.includes('--delete-file');",
+      "const body = readFileSync(filePath, 'utf8');",
+      `writeFileSync(${JSON.stringify(outMarker)}, JSON.stringify({ args, body }), 'utf8');`,
+      "if (del && filePath) rmSync(filePath, { force: true });",
+    ].join("\n"),
+    "utf8",
+  );
+
+  try {
+    const payload = JSON.stringify({ session_id: "test-detach-1", hook_event_name: "SessionEnd" });
+    const started = performance.now();
+    const res = spawnSync("node", [script, "claude"], {
+      input: payload,
+      encoding: "utf8",
+      env: { ...process.env, ASTRAL_CORTEX_CLI: stubCli, ASTRAL_AI_SESSIONS_DIR: dir },
+    });
+    const elapsed = performance.now() - started;
+    expect(res.status).toBe(0);
+    expect(res.stdout.trim()).toBe("{}");
+    expect(elapsed).toBeLessThan(200);
+
+    // Wait up to 2s for detached child to finish reading and deleting the temp payload file
+    let captured: { args: string[]; body: string } | null = null;
+    for (let i = 0; i < 40; i++) {
+      if (existsSync(outMarker)) {
+        captured = JSON.parse(readFileSync(outMarker, "utf8")) as { args: string[]; body: string };
+        break;
+      }
+      await Bun.sleep(50);
+    }
+    expect(captured).not.toBeNull();
+    expect(captured!.args).toContain("--delete-file");
+    expect(JSON.parse(captured!.body)).toEqual({ session_id: "test-detach-1", hook_event_name: "SessionEnd" });
+    const remainingHookFiles = existsSync(stateDir)
+      ? readdirSync(stateDir).filter((f) => f.startsWith("hook-"))
+      : [];
+    expect(remainingHookFiles).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("setup.mjs --undo surgically removes ingest-detach.js from modified ~/.gemini/settings.json", () => {
+  const setupScript = resolve(import.meta.dir, "..", "plugin", "setup.mjs");
+  const fakeHome = mkdtempSync(join(tmpdir(), "router-gemini-undo-"));
+  const geminiSettingsPath = join(fakeHome, ".gemini", "settings.json");
+
+  try {
+    const applyRes = spawnSync("node", [setupScript, "--apply", "--gemini", "--home", fakeHome], { encoding: "utf8" });
+    expect(applyRes.status).toBe(0);
+    expect(existsSync(geminiSettingsPath)).toBe(true);
+
+    // Modify ~/.gemini/settings.json after --apply so --undo hits the surgical fallback path
+    const modified = JSON.parse(readFileSync(geminiSettingsPath, "utf8")) as Record<string, unknown>;
+    modified.userCustomFlag = true;
+    writeFileSync(geminiSettingsPath, JSON.stringify(modified, null, 2) + "\n", "utf8");
+
+    const undoRes = spawnSync("node", [setupScript, "--undo", "--home", fakeHome], { encoding: "utf8" });
+    expect(undoRes.status).toBe(0);
+
+    const after = JSON.parse(readFileSync(geminiSettingsPath, "utf8")) as {
+      userCustomFlag?: boolean;
+      hooks?: { SessionEnd?: unknown[] };
+    };
+    expect(after.userCustomFlag).toBe(true);
+    expect(after.hooks?.SessionEnd).toBeUndefined();
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
 });
 
 test("Zero-token / zero-billing guard: hooks are strictly type=command and ingest-detach.js makes zero LLM/network calls", () => {

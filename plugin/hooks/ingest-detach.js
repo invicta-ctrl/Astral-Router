@@ -1,17 +1,22 @@
 // Zero-token detached session-ingest hook launcher for Claude Code, Gemini CLI, and Antigravity.
-// Reads stdin JSON (<=500ms), spawns Cortex CLI detached & hidden, prints {} to stdout, exits 0 in <50ms.
+// Reads stdin JSON (<=500ms), writes payload to a temp file (avoiding Windows stdin pipe races),
+// spawns Cortex CLI detached & hidden with --file <tmp> --delete-file, prints {} to stdout, exits 0 in <50ms.
 const { spawn } = require('child_process');
-const { appendFileSync, existsSync, mkdirSync, readFileSync } = require('fs');
-const { homedir } = require('os');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require('fs');
+const { homedir, tmpdir } = require('os');
 const path = require('path');
 
 const source = (process.argv[2] || 'router').toLowerCase();
 
+function resolveStateDir() {
+  return process.env.ASTRAL_AI_SESSIONS_DIR
+    ? path.join(process.env.ASTRAL_AI_SESSIONS_DIR, 'state')
+    : path.resolve(__dirname, '..', '..', '..', 'ai-sessions', 'state');
+}
+
 function logErr(msg) {
   try {
-    const stateDir = process.env.ASTRAL_AI_SESSIONS_DIR
-      ? path.join(process.env.ASTRAL_AI_SESSIONS_DIR, 'state')
-      : path.resolve(__dirname, '..', '..', '..', 'ai-sessions', 'state');
+    const stateDir = resolveStateDir();
     mkdirSync(stateDir, { recursive: true });
     appendFileSync(path.join(stateDir, 'ingest-watch.log'), `${new Date().toISOString()} HOOK(${source}) ${msg}\n`);
   } catch {
@@ -35,6 +40,21 @@ function resolveCortexCli() {
     }
   } catch {
     // ignore
+  }
+  return null;
+}
+
+function writeTempPayload(payload) {
+  const filename = `hook-${process.pid}-${Date.now()}.json`;
+  for (const dir of [resolveStateDir(), tmpdir()]) {
+    try {
+      mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, filename);
+      writeFileSync(target, payload || '{}', 'utf8');
+      return target;
+    } catch {
+      // try fallback dir
+    }
   }
   return null;
 }
@@ -64,16 +84,19 @@ function readStdinBounded(timeoutMs = 500) {
     const payload = (await readStdinBounded(500)).trim();
     const cli = resolveCortexCli();
     if (cli) {
-      const child = spawn(process.execPath, [cli, 'ingest-hook', '--source', source], {
-        detached: true,
-        stdio: ['pipe', 'ignore', 'ignore'],
-        windowsHide: true,
-      });
-      if (child.stdin) {
-        child.stdin.on('error', () => {});
-        child.stdin.end(payload || '{}');
+      const tmpFile = writeTempPayload(payload);
+      if (tmpFile) {
+        const child = spawn(
+          process.execPath,
+          [cli, 'ingest-hook', '--source', source, '--file', tmpFile, '--delete-file'],
+          {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          },
+        );
+        child.unref();
       }
-      child.unref();
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
