@@ -81,7 +81,68 @@ async function main() {
     console.error(`sync-cloud: pull events failed: ${(err as Error).message}`);
   }
 
-  // 2. Diff local catalog against remote D1 manifest (SHA-256)
+  // 2. Build local catalog hash first (zero D1 reads) and short-circuit via 1-row /api/sync/state
+  const localSkills: Array<{
+    slug: string; source: string; description: string; lines: number;
+    preferred: boolean; explicit: boolean; content: string; sha256: string;
+  }> = [];
+  for (const s of skills.values()) {
+    try {
+      const content = stripHeader(readSkill(s.slug));
+      const hash = sha256(`${s.source}\n${s.description}\n${s.preferred}\n${s.explicit}\n${content}`);
+      localSkills.push({
+        slug: s.slug, source: s.source, description: s.description, lines: s.lines,
+        preferred: s.preferred, explicit: s.explicit, content, sha256: hash,
+      });
+    } catch { /* skip unreadable */ }
+  }
+
+  const localRefs: Array<{ id: string; content: string; sha256: string }> = [];
+  for (const id of refs.keys()) {
+    try {
+      const content = readRef(id);
+      localRefs.push({ id, content, sha256: sha256(content) });
+    } catch { /* skip */ }
+  }
+
+  const localAas: Array<{ id: string; name: string; description: string; category: string; content: string; sha256: string }> = [];
+  if (!SKIP_AAS) {
+    for (const e of aas.values()) {
+      try {
+        const content = stripHeader(readSkill(`aas/${e.id}`));
+        const body = content.length > 65_536 ? content.slice(0, 65_536) : content;
+        const hash = sha256(`${e.name}\n${e.description}\n${e.category}\n${body}`);
+        localAas.push({ id: e.id, name: e.name ?? e.id, description: e.description ?? "", category: e.category ?? "", content: body, sha256: hash });
+      } catch { /* skip */ }
+    }
+  }
+
+  const catalogHash = sha256(
+    [
+      ...localSkills.map((s) => `s:${s.slug}:${s.sha256}`).sort(),
+      ...localRefs.map((r) => `r:${r.id}:${r.sha256}`).sort(),
+      ...localAas.map((a) => `a:${a.id}:${a.sha256}`).sort(),
+    ].join("\n"),
+  );
+  const stats = { skills: localSkills.length, aas: localAas.length, refs: localRefs.length };
+
+  const stateResp = await fetch(`${baseUrl}/api/sync/state`, { headers, signal: AbortSignal.timeout(15_000) });
+  if (stateResp.ok) {
+    const state = (await stateResp.json()) as { catalog_hash?: string };
+    if (state.catalog_hash === catalogHash) {
+      console.log(JSON.stringify({
+        ok: true,
+        dry_run: DRY_RUN,
+        skipped_unchanged: true,
+        pulled_events: pulledCount,
+        pending_push: { skills: 0, refs: 0, aas: 0 },
+        pushed: { skills: 0, refs: 0, aas: 0 },
+      }, null, 2));
+      return;
+    }
+  }
+
+  // 3. Only fetch full manifest when catalog_hash changed
   const manResp = await fetch(`${baseUrl}/api/sync/manifest`, { headers, signal: AbortSignal.timeout(20_000) });
   if (!manResp.ok) {
     console.error(`sync-cloud: manifest failed HTTP ${manResp.status}`);
@@ -93,46 +154,9 @@ async function main() {
     refs: Record<string, string>;
   };
 
-  const skillsToPush: Array<{
-    slug: string; source: string; description: string; lines: number;
-    preferred: boolean; explicit: boolean; content: string; sha256: string;
-  }> = [];
-  for (const s of skills.values()) {
-    try {
-      const content = stripHeader(readSkill(s.slug));
-      const hash = sha256(`${s.source}\n${s.description}\n${s.preferred}\n${s.explicit}\n${content}`);
-      if (remote.skills[s.slug] !== hash) {
-        skillsToPush.push({
-          slug: s.slug, source: s.source, description: s.description, lines: s.lines,
-          preferred: s.preferred, explicit: s.explicit, content, sha256: hash,
-        });
-      }
-    } catch { /* skip unreadable */ }
-  }
-
-  const refsToPush: Array<{ id: string; content: string; sha256: string }> = [];
-  for (const id of refs.keys()) {
-    try {
-      const content = readRef(id);
-      const hash = sha256(content);
-      if (remote.refs[id] !== hash) refsToPush.push({ id, content, sha256: hash });
-    } catch { /* skip */ }
-  }
-
-  const aasToPush: Array<{ id: string; name: string; description: string; category: string; content: string; sha256: string }> = [];
-  if (!SKIP_AAS) {
-    for (const e of aas.values()) {
-      try {
-        const content = stripHeader(readSkill(`aas/${e.id}`));
-        // Cap individual AAS file at 64 KB so D1 batches stay lean
-        const body = content.length > 65_536 ? content.slice(0, 65_536) : content;
-        const hash = sha256(`${e.name}\n${e.description}\n${e.category}\n${body}`);
-        if (remote.aas[e.id] !== hash) {
-          aasToPush.push({ id: e.id, name: e.name ?? e.id, description: e.description ?? "", category: e.category ?? "", content: body, sha256: hash });
-        }
-      } catch { /* skip */ }
-    }
-  }
+  const skillsToPush = localSkills.filter((s) => remote.skills[s.slug] !== s.sha256);
+  const refsToPush = localRefs.filter((r) => remote.refs[r.id] !== r.sha256);
+  const aasToPush = localAas.filter((a) => remote.aas[a.id] !== a.sha256);
 
   let pushedSkills = 0, pushedRefs = 0, pushedAas = 0;
   if (!DRY_RUN) {
@@ -150,17 +174,22 @@ async function main() {
       await pushBatch({ skills: batch });
       pushedSkills += batch.length;
     }
-    if (refsToPush.length) {
-      for (const ref of refsToPush) {
-        await pushBatch({ refs: [ref] });
-        pushedRefs++;
-      }
+    for (const ref of refsToPush) {
+      await pushBatch({ refs: [ref] });
+      pushedRefs++;
     }
     for (let i = 0; i < aasToPush.length; i += 25) {
       const batch = aasToPush.slice(i, i + 25);
       await pushBatch({ aas: batch });
       pushedAas += batch.length;
     }
+    const stateSave = await fetch(`${baseUrl}/api/sync/state`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ catalog_hash: catalogHash, stats }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!stateSave.ok) throw new Error(`state update HTTP ${stateSave.status}: ${await stateSave.text()}`);
   }
 
   console.log(JSON.stringify({

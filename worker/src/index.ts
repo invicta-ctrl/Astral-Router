@@ -224,6 +224,33 @@ function textResult(text: string, isError = false) {
   return { content: [{ type: "text", text }], isError };
 }
 
+type CachedStats = { skills: number; aas: number; refs: number };
+let statsCache: { at: number; stats: CachedStats } | null = null;
+let skillsCache: { at: number; rows: SkillRow[] } | null = null;
+const CACHE_TTL_MS = 5 * 60_000;
+
+async function getCachedStats(db: D1Database): Promise<CachedStats> {
+  const now = Date.now();
+  if (statsCache && now - statsCache.at < CACHE_TTL_MS) return statsCache.stats;
+  const row = await db.prepare("SELECT value FROM meta WHERE key = 'stats'").first<{ value: string }>().catch(() => null);
+  let stats: CachedStats = { skills: 0, aas: 0, refs: 0 };
+  if (row?.value) {
+    try { stats = JSON.parse(row.value) as CachedStats; } catch { /* fallback */ }
+  }
+  statsCache = { at: now, stats };
+  return stats;
+}
+
+async function getCachedSkills(db: D1Database): Promise<SkillRow[]> {
+  const now = Date.now();
+  if (skillsCache && now - skillsCache.at < CACHE_TTL_MS) return skillsCache.rows;
+  const { results } = await db
+    .prepare("SELECT slug, source, description, lines, preferred, explicit FROM skills")
+    .all<SkillRow>();
+  skillsCache = { at: now, rows: results };
+  return results;
+}
+
 async function handleRouteTask(
   db: D1Database,
   args: { task: string; limit?: number; stack?: string[]; boost?: string[]; project?: string },
@@ -245,9 +272,7 @@ async function handleRouteTask(
     }
   }
 
-  const { results: allSkills } = await db
-    .prepare("SELECT slug, source, description, lines, preferred, explicit FROM skills")
-    .all<SkillRow>();
+  const allSkills = await getCachedSkills(db);
 
   const scored: Array<{ s: SkillRow; score: number }> = [];
   const prose = /caveman|cave[ -]?mode|terse[ -]prose/.test(text);
@@ -411,14 +436,14 @@ export default {
     const { pathname } = url;
 
     if (pathname === "/health") {
-      const sCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM skills").first<{ n: number }>().catch(() => ({ n: 0 }));
-      const aCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM aas_skills").first<{ n: number }>().catch(() => ({ n: 0 }));
+      // Zero COUNT(*) table scans: reads 1 cached meta row on cold start, 0 D1 rows when warm.
+      const stats = await getCachedStats(env.DB);
       return Response.json({
         status: "ok",
         name: "astral-router",
         mode: "cloudflare-worker",
-        skills: sCount?.n ?? 0,
-        aas: aCount?.n ?? 0,
+        skills: stats.skills,
+        aas: stats.aas,
       });
     }
 
@@ -430,6 +455,30 @@ export default {
       const sent = /^Bearer +(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
       if (!sent || !timingSafeSame(sent, token)) {
         return new Response("Unauthorized", { status: 401 });
+      }
+      if (pathname === "/api/sync/state" && request.method === "GET") {
+        const hashRow = await env.DB.prepare("SELECT value FROM meta WHERE key = 'catalog_hash'").first<{ value: string }>().catch(() => null);
+        const stats = await getCachedStats(env.DB);
+        return Response.json({ catalog_hash: hashRow?.value ?? "", stats });
+      }
+      if (pathname === "/api/sync/state" && request.method === "POST") {
+        const body = (await request.json()) as { catalog_hash?: string; stats?: CachedStats };
+        const stmts: D1PreparedStatement[] = [];
+        if (typeof body.catalog_hash === "string") {
+          stmts.push(
+            env.DB.prepare("INSERT INTO meta (key, value) VALUES ('catalog_hash', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+              .bind(body.catalog_hash),
+          );
+        }
+        if (body.stats) {
+          stmts.push(
+            env.DB.prepare("INSERT INTO meta (key, value) VALUES ('stats', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+              .bind(JSON.stringify(body.stats)),
+          );
+          statsCache = { at: Date.now(), stats: body.stats };
+        }
+        if (stmts.length) await env.DB.batch(stmts);
+        return Response.json({ ok: true });
       }
       if (pathname === "/api/sync/manifest" && request.method === "GET") {
         const skillsRes = await env.DB.prepare("SELECT slug, sha256 FROM skills").all<{ slug: string; sha256: string }>();
@@ -446,28 +495,37 @@ export default {
           skills?: Array<SkillRow & { content: string; sha256: string }>;
           aas?: Array<AasRow & { content: string; sha256: string }>;
           refs?: Array<{ id: string; content: string; sha256: string }>;
+          catalog_hash?: string;
+          stats?: CachedStats;
         };
         const nowIso = new Date().toISOString();
         const stmts: D1PreparedStatement[] = [];
         for (const s of body.skills ?? []) {
+          // O(1) FTS5 delete via rowid (NEVER WHERE slug = ? on UNINDEXED column, which causes O(N^2) table scans!)
+          stmts.push(env.DB.prepare("DELETE FROM skills_fts WHERE rowid = (SELECT rowid FROM skills WHERE slug = ?)").bind(s.slug));
           stmts.push(
             env.DB.prepare(
               "INSERT INTO skills (slug, source, description, lines, preferred, explicit, content, sha256, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
                 "ON CONFLICT(slug) DO UPDATE SET source=excluded.source, description=excluded.description, lines=excluded.lines, preferred=excluded.preferred, explicit=excluded.explicit, content=excluded.content, sha256=excluded.sha256, updated_at=excluded.updated_at",
             ).bind(s.slug, s.source, s.description, s.lines, s.preferred ? 1 : 0, s.explicit ? 1 : 0, s.content, s.sha256, nowIso),
           );
-          stmts.push(env.DB.prepare("DELETE FROM skills_fts WHERE slug = ?").bind(s.slug));
-          stmts.push(env.DB.prepare("INSERT INTO skills_fts (slug, source, description) VALUES (?, ?, ?)").bind(s.slug, s.source, s.description));
+          stmts.push(
+            env.DB.prepare("INSERT INTO skills_fts (rowid, slug, source, description) SELECT rowid, slug, source, description FROM skills WHERE slug = ?")
+              .bind(s.slug),
+          );
         }
         for (const a of body.aas ?? []) {
+          stmts.push(env.DB.prepare("DELETE FROM aas_fts WHERE rowid = (SELECT rowid FROM aas_skills WHERE id = ?)").bind(a.id));
           stmts.push(
             env.DB.prepare(
               "INSERT INTO aas_skills (id, name, description, category, content, sha256, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) " +
                 "ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, category=excluded.category, content=excluded.content, sha256=excluded.sha256, updated_at=excluded.updated_at",
             ).bind(a.id, a.name, a.description, a.category ?? "", a.content ?? "", a.sha256, nowIso),
           );
-          stmts.push(env.DB.prepare("DELETE FROM aas_fts WHERE id = ?").bind(a.id));
-          stmts.push(env.DB.prepare("INSERT INTO aas_fts (id, name, description, category) VALUES (?, ?, ?, ?)").bind(a.id, a.name, a.description, a.category ?? ""));
+          stmts.push(
+            env.DB.prepare("INSERT INTO aas_fts (rowid, id, name, description, category) SELECT rowid, id, name, description, category FROM aas_skills WHERE id = ?")
+              .bind(a.id),
+          );
         }
         for (const r of body.refs ?? []) {
           stmts.push(
@@ -477,7 +535,21 @@ export default {
             ).bind(r.id, r.content, r.sha256, nowIso),
           );
         }
+        if (typeof body.catalog_hash === "string") {
+          stmts.push(
+            env.DB.prepare("INSERT INTO meta (key, value) VALUES ('catalog_hash', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+              .bind(body.catalog_hash),
+          );
+        }
+        if (body.stats) {
+          stmts.push(
+            env.DB.prepare("INSERT INTO meta (key, value) VALUES ('stats', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+              .bind(JSON.stringify(body.stats)),
+          );
+          statsCache = { at: Date.now(), stats: body.stats };
+        }
         if (stmts.length) await env.DB.batch(stmts);
+        skillsCache = null;
         return Response.json({
           ok: true,
           upserted: { skills: body.skills?.length ?? 0, aas: body.aas?.length ?? 0, refs: body.refs?.length ?? 0 },
@@ -590,14 +662,12 @@ export default {
         return jsonRpc(id, textResult(hits.length ? hits.join("\n") : "No matches."));
       }
       if (name === "routing_stats") {
-        const sN = await env.DB.prepare("SELECT COUNT(*) AS n FROM skills").first<{ n: number }>();
-        const aN = await env.DB.prepare("SELECT COUNT(*) AS n FROM aas_skills").first<{ n: number }>();
-        const eN = await env.DB.prepare("SELECT COUNT(*) AS n FROM learning_events").first<{ n: number }>();
+        const stats = await getCachedStats(env.DB);
         const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM learning_events WHERE pulled = 0").first<{ n: number }>();
         return jsonRpc(
           id,
           textResult(
-            `Astral Router Cloud:\n- Primary skills: ${sN?.n ?? 0}\n- AAS long-tail skills: ${aN?.n ?? 0}\n- Cloud learning events: ${eN?.n ?? 0} (${pend?.n ?? 0} pending pull to PC)`,
+            `Astral Router Cloud:\n- Primary skills: ${stats.skills}\n- AAS long-tail skills: ${stats.aas}\n- Pending cloud learning events: ${pend?.n ?? 0}`,
           ),
         );
       }
