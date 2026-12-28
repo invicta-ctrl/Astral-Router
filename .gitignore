@@ -23,6 +23,7 @@
 !/autostart.ps1
 !/update.ps1
 !/custom/
+!/worker/
 # Explicit defense-in-depth ignores inside allowlisted trees
 **/ai-sessions/
 **/ingest-cursors.json

@@ -1,0 +1,20 @@
+name = "astral-router-worker"
+account_id = "<YOUR_CLOUDFLARE_ACCOUNT_ID>"
+main = "src/index.ts"
+compatibility_date = "2026-12-28"
+compatibility_flags = ["nodejs_compat"]
+
+routes = [
+  { pattern = "astral-router.example.com", custom_domain = true }
+]
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "astral-router-db"
+database_id = "<YOUR_D1_DATABASE_ID>"
