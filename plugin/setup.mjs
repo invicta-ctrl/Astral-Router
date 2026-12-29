@@ -67,7 +67,7 @@ const GLOBAL_INSTRUCTIONS = [
   '2. **One writer per repo**: Never edit a repo concurrently with another writer; verify lock state before writing.',
   '3. **Startup order**: Call `astral-router` (`route_task`) first -> read compact `ai-sessions/handoffs/<slug>.md` (if present) -> read only targeted files.',
   '4. **Handoff rule**: Before stopping, hitting usage limits, or switching sessions, update the project handoff with branch@sha, last verification result, and next exact action.',
-  '5. **Telemetry rule**: Emit `[Astral Router | cat: ... | skills: ... | tools: ...]` ONLY on the final/substantive reply AFTER calling `route_task`. Never emit `cat: pending` or `skills: none yet`.',
+  '5. **Telemetry rule**: Emit `[Astral Router | cat: ... | skills: ... | tools: ...]` ONLY on the final/substantive reply AFTER calling `route_task`. Never fabricate the header, guess `cat:`, or emit `skills: none` for a real work category without calling `route_task` first (omit the banner on pure subagent-relay turns where `route_task` was not called). Never emit `cat: pending` or `skills: none yet`.',
   '',
 ].join('\n');
 
