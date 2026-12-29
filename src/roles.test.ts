@@ -82,6 +82,39 @@ test("all 8 cognitive roles load cleanly from _astral/router/model-roles.json an
     const allRemoteDown = resolveRoleWaterfall("finding_directions", { routerMode: "auto", edgeAvailable: false, localGpuAvailable: false, frontierAvailable: false }, root);
     expect(allRemoteDown.selected_tier).toBe("tier0_deterministic");
     expect(allRemoteDown.fell_back).toBe(true);
+
+    // Upward fallback: when primary tier2_edge_deep and tier1_local_gpu are down, tier3_frontier is reachable
+    const upward = resolveRoleWaterfall("finding_directions", { routerMode: "auto", edgeAvailable: false, localGpuAvailable: false, frontierAvailable: true }, root);
+    expect(upward.selected_tier).toBe("tier3_frontier");
+    expect(upward.fell_back).toBe(true);
+    expect(upward.attempted_waterfall).toEqual(["tier2_edge_deep", "tier1_local_gpu", "tier3_frontier"]);
+
+    // Local mode MUST NOT attempt network-only tiers (tier2_edge_deep, tier3_frontier)
+    const localOnly = resolveRoleWaterfall("finding_directions", { routerMode: "local", localGpuAvailable: false, edgeAvailable: true, frontierAvailable: true }, root);
+    expect(localOnly.selected_tier).toBe("tier0_deterministic");
+    expect(localOnly.attempted_waterfall).toEqual(["tier1_local_gpu", "tier0_deterministic"]);
+    expect(localOnly.attempted_waterfall).not.toContain("tier2_edge_deep");
+    expect(localOnly.attempted_waterfall).not.toContain("tier3_frontier");
+
+    // Respect custom def.waterfall order (prefer tier3_frontier before tier1_local_gpu)
+    rolesPayload.roles.finding_directions.waterfall = ["tier2_edge_deep", "tier3_frontier", "tier1_local_gpu", "tier0_deterministic"];
+    writeFileSync(join(routerDir, "model-roles.json"), JSON.stringify(rolesPayload, null, 2), "utf8");
+    const customOrder = resolveRoleWaterfall("finding_directions", { routerMode: "auto", edgeAvailable: false, localGpuAvailable: true, frontierAvailable: true }, root);
+    expect(customOrder.selected_tier).toBe("tier3_frontier");
+    expect(customOrder.attempted_waterfall).toEqual(["tier2_edge_deep", "tier3_frontier"]);
+
+    // Malformed unknown primary_tier and invalid JSON never crash or produce negative slices
+    (rolesPayload.roles.finding_directions as { primary_tier: string; waterfall: string[] }).primary_tier = "tier99_bogus";
+    rolesPayload.roles.finding_directions.waterfall = ["tier_bad", "tier1_local_gpu", "tier0_deterministic"];
+    writeFileSync(join(routerDir, "model-roles.json"), JSON.stringify(rolesPayload, null, 2), "utf8");
+    const badTier = resolveRoleWaterfall("finding_directions", { routerMode: "auto", localGpuAvailable: true }, root);
+    expect(badTier.selected_tier).toBe("tier1_local_gpu");
+    expect(badTier.fell_back).toBe(false);
+
+    writeFileSync(join(routerDir, "model-roles.json"), "{broken json", "utf8");
+    const broken = loadModelRoles(root);
+    expect(broken.source_path).toBeNull();
+    expect(resolveRoleWaterfall("tagging", { routerMode: "auto" }, root).selected_tier).toBe("tier0_deterministic");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

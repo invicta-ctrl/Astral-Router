@@ -23,6 +23,7 @@ export const SYNERGIES: Record<string, string[]> = {
   "research-planning": ["literature-review", "experiment-design"],
   "literature-review": ["literature-search", "agent-research/citation-management"],
   "api-design": ["security-review"],
+  "codebase-design": ["verification-before-completion"],
   "mcp-builder": ["security-review", "verification-before-completion"],
   "hallmark": ["accessibility-engineering"],
   "impeccable": ["accessibility-engineering"],

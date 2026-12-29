@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { detectCategories, route, routeText } from "./router";
 import { createServer } from "../server";
-import { cortexSessionContextReadOnly, queryCortexReadOnly } from "./memory/cortex-readonly";
+import { cortexSessionContextReadOnly, isCortexReadingOff, queryCortexReadOnly } from "./memory/cortex-readonly";
 
 test("manifest-driven MCP routing discovers a mock server automatically without editing router.ts", () => {
   const output = routeText("run quantum_calibrate on my superconducting qubit lab", {
@@ -79,6 +79,16 @@ test("Cortex read-only hook query reads note counts and fails closed (0 notes) w
     expect(ctxBlocked.blocked).toBe(true);
     expect(ctxBlocked.summary).toBe("");
     db.close();
+
+    // Corrupt cortex.sqlite MUST fail closed (isCortexReadingOff=true, blocked=true)
+    const corruptPath = join(dir, "corrupt.sqlite");
+    writeFileSync(corruptPath, "not a sqlite database");
+    expect(isCortexReadingOff(corruptPath)).toBe(true);
+    expect(cortexSessionContextReadOnly("demo", corruptPath)).toEqual({
+      available: true,
+      blocked: true,
+      summary: "",
+    });
   } finally {
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows SQLite handle release */ }
   }
@@ -244,4 +254,251 @@ test("routeText caps picks at <=5, auto-inlines the primary skill, mandates comp
   expect(instructions).toContain("MANDATORY SKILL EXECUTION PROTOCOL");
   expect(instructions).toContain("route_task");
   expect(instructions).toContain("read_skill");
+});
+
+test("WebGL recovery orchestration prompt avoids false debugging and gets multi-facet companion skills", () => {
+  expect(detectCategories("WebGL recovery")).not.toContain("debugging");
+  expect(detectCategories("WebGL recovery")).toContain("design");
+  expect(detectCategories("incident recovery after outage")).toContain("debugging");
+
+  const prompt = "Build Tauri desktop app with Three.js WebGL recovery and Cloudflare Durable Objects using parallel writer and auditor subagents";
+  const cats = detectCategories(prompt);
+  expect(cats).not.toContain("debugging");
+  expect(cats).toEqual(expect.arrayContaining(["design", "architecture"]));
+
+  const picked = route(prompt).map((s) => s.slug);
+  expect(picked).not.toEqual(["ecc/windows-desktop-e2e"]);
+  expect(picked.length).toBeGreaterThanOrEqual(2);
+  expect(picked).toEqual(expect.arrayContaining(["dispatching-parallel-agents", "subagent-driven-development"]));
+});
+
+test("setup.mjs supports --claude-dir/--gemini-dir/--all-profiles/--sync-instructions with backup and surgical --undo", () => {
+  const setupScript = resolve(import.meta.dir, "..", "plugin", "setup.mjs");
+  const root = mkdtempSync(join(tmpdir(), "router-multiprofile-"));
+  const fakeHome = join(root, "home");
+  const claude1 = join(root, "claude-1");
+  const claude2 = join(root, "claude-2");
+  const gemini1 = join(root, "gemini-1");
+  const agyHooksFile = join(root, "agy-1", "config", "hooks.json");
+  const accountsFile = join(root, "accounts.json");
+  const stalePath = "D:\\Download\\MCPFS\\plugin";
+  const expectedPluginDir = resolve(import.meta.dir, "..", "plugin");
+
+  mkdirSync(join(claude1, "plugins"), { recursive: true });
+  mkdirSync(join(claude2, "plugins"), { recursive: true });
+  mkdirSync(gemini1, { recursive: true });
+  mkdirSync(join(root, "agy-1", "config"), { recursive: true });
+
+  writeFileSync(join(claude1, "settings.json"), JSON.stringify({ enabledPlugins: { "ponytail@ponytail": true } }, null, 2));
+  writeFileSync(join(claude1, "plugins", "known_marketplaces.json"), JSON.stringify({
+    "astral-router": { source: { source: "directory", path: stalePath }, installLocation: stalePath },
+  }, null, 2));
+  writeFileSync(join(claude1, "CLAUDE.md"), "# Old Claude Rules\n");
+  writeFileSync(join(claude2, "settings.json"), "{}");
+  writeFileSync(join(gemini1, "settings.json"), "{}");
+  writeFileSync(accountsFile, JSON.stringify({
+    profiles: [
+      { provider: "claude", config_dir: claude1, active: true },
+      { provider: "gemini", config_dir: gemini1, active: true },
+      { provider: "antigravity", hooks_file: agyHooksFile, active: true },
+    ],
+  }, null, 2));
+
+  try {
+    const checkRes = spawnSync("node", [
+      setupScript, "--check", "--home", fakeHome, "--all-profiles", "--accounts", accountsFile,
+      "--claude-dir", claude2, "--sync-instructions",
+    ], { encoding: "utf8" });
+    expect(checkRes.status).toBe(0);
+    expect(checkRes.stdout).toContain("stale MCPFS plugin path");
+    expect(checkRes.stdout).toContain(claude1);
+    expect(checkRes.stdout).toContain(claude2);
+    expect(checkRes.stdout).toContain(gemini1);
+
+    const applyRes = spawnSync("node", [
+      setupScript, "--apply", "--home", fakeHome, "--all-profiles", "--accounts", accountsFile,
+      "--claude-dir", claude2, "--sync-instructions",
+    ], { encoding: "utf8" });
+    expect(applyRes.status).toBe(0);
+
+    for (const cdir of [claude1, claude2]) {
+      const cfg = JSON.parse(readFileSync(join(cdir, "settings.json"), "utf8")) as {
+        cleanupPeriodDays?: number;
+        enabledPlugins?: Record<string, boolean>;
+        hooks?: Record<string, Array<{ hooks?: Array<{ type?: string; command?: string }> }>>;
+      };
+      expect(cfg.cleanupPeriodDays).toBe(36500);
+      expect(cfg.enabledPlugins?.["astral-router@astral-router"]).toBe(true);
+      expect(cfg.enabledPlugins?.["ponytail@ponytail"]).not.toBe(true);
+      for (const ev of ["Stop", "SubagentStop", "SessionEnd"]) {
+        expect(cfg.hooks?.[ev]?.[0]?.hooks?.[0]?.type).toBe("command");
+        expect(cfg.hooks?.[ev]?.[0]?.hooks?.[0]?.command).toContain("ingest-detach.js");
+      }
+      const md = readFileSync(join(cdir, "CLAUDE.md"), "utf8");
+      expect(md.trim().split("\n").length).toBeLessThanOrEqual(35);
+      expect(md).toContain("AGENTS.md");
+      expect(md).toContain("Never emit `cat: pending` or `skills: none yet`");
+      expect(md).not.toMatch(/\[Astral Router \|[^\]]*cat:\s*pending/i);
+    }
+    const mp = JSON.parse(readFileSync(join(claude1, "plugins", "known_marketplaces.json"), "utf8")) as {
+      "astral-router": { source: { path: string }; installLocation: string };
+    };
+    expect(mp["astral-router"].source.path).toBe(expectedPluginDir);
+    expect(mp["astral-router"].installLocation).toBe(expectedPluginDir);
+    expect(readdirSync(claude1).some((f) => f.startsWith("CLAUDE.md.bak-"))).toBe(true);
+
+    const gemCfg = JSON.parse(readFileSync(join(gemini1, "settings.json"), "utf8")) as {
+      general?: { sessionRetention?: { enabled?: boolean; maxAge?: string } };
+      hooks?: { SessionEnd?: Array<{ hooks?: Array<{ command?: string }> }> };
+    };
+    expect(gemCfg.general?.sessionRetention?.maxAge).toBe("36500d");
+    expect(gemCfg.hooks?.SessionEnd?.[0]?.hooks?.[0]?.command).toContain("ingest-detach.js");
+    expect(readFileSync(join(gemini1, "GEMINI.md"), "utf8")).toContain("AGENTS.md");
+    expect(JSON.parse(readFileSync(agyHooksFile, "utf8"))["astral-router"].Stop).toBeDefined();
+
+    // Modify gemini1/settings.json post-apply to verify surgical undo across multi-profile paths
+    const modGem = JSON.parse(readFileSync(join(gemini1, "settings.json"), "utf8")) as Record<string, unknown>;
+    modGem.userKeep = 42;
+    writeFileSync(join(gemini1, "settings.json"), JSON.stringify(modGem, null, 2) + "\n");
+
+    const undoRes = spawnSync("node", [setupScript, "--undo", "--home", fakeHome], { encoding: "utf8" });
+    expect(undoRes.status).toBe(0);
+
+    const gemAfter = JSON.parse(readFileSync(join(gemini1, "settings.json"), "utf8")) as {
+      userKeep?: number;
+      hooks?: { SessionEnd?: unknown[] };
+    };
+    expect(gemAfter.userKeep).toBe(42);
+    expect(gemAfter.hooks?.SessionEnd).toBeUndefined();
+    expect(readFileSync(join(claude1, "CLAUDE.md"), "utf8")).toBe("# Old Claude Rules\n");
+    const c1After = JSON.parse(readFileSync(join(claude1, "settings.json"), "utf8")) as { enabledPlugins?: Record<string, boolean> };
+    expect(c1After.enabledPlugins?.["ponytail@ponytail"]).toBe(true);
+
+    // Live accounts.json schema ({ claude: [{ slot, config_dir, active? }], gemini: [...], antigravity: [...] })
+    // skips active=false entries and backs up overwritten plugin cache hook files as .bak-<timestamp>.
+    const liveRoot = join(root, "live-schema");
+    const liveHome = join(liveRoot, "home");
+    const liveClaudeOn = join(liveRoot, "claude-on");
+    const liveClaudeOff = join(liveRoot, "claude-off");
+    const liveGeminiOn = join(liveRoot, "gemini-on");
+    const liveAgyOn = join(liveRoot, "agy-on", "config", "hooks.json");
+    const liveCacheHooks = join(liveClaudeOn, "plugins", "cache", "astral-router", "astral-router", "1.0.0", "hooks");
+    const liveAccounts = join(liveRoot, "accounts.json");
+    mkdirSync(liveCacheHooks, { recursive: true });
+    mkdirSync(liveGeminiOn, { recursive: true });
+    mkdirSync(join(liveRoot, "agy-on", "config"), { recursive: true });
+    mkdirSync(liveClaudeOff, { recursive: true });
+    writeFileSync(join(liveClaudeOn, "settings.json"), "{}");
+    writeFileSync(join(liveClaudeOff, "settings.json"), "{}");
+    writeFileSync(join(liveGeminiOn, "settings.json"), "{}");
+    writeFileSync(join(liveCacheHooks, "astral.js"), "// old cached hook\n");
+    writeFileSync(liveAccounts, JSON.stringify({
+      claude: [
+        { slot: "claude-1", config_dir: liveClaudeOn, active: true },
+        { slot: "claude-2", config_dir: liveClaudeOff, active: false },
+      ],
+      gemini: [{ slot: "gemini-1", config_dir: liveGeminiOn }],
+      antigravity: [{ slot: "agy", hooks_file: liveAgyOn, active: true }],
+    }, null, 2));
+
+    const liveApply = spawnSync("node", [setupScript, "--apply", "--home", liveHome, "--all-profiles", "--accounts", liveAccounts], { encoding: "utf8" });
+    expect(liveApply.status).toBe(0);
+    expect(JSON.parse(readFileSync(join(liveClaudeOn, "settings.json"), "utf8")).cleanupPeriodDays).toBe(36500);
+    expect(JSON.parse(readFileSync(join(liveClaudeOff, "settings.json"), "utf8")).cleanupPeriodDays).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(liveGeminiOn, "settings.json"), "utf8")).general.sessionRetention.maxAge).toBe("36500d");
+    expect(JSON.parse(readFileSync(liveAgyOn, "utf8"))["astral-router"].Stop).toBeDefined();
+    expect(readdirSync(liveCacheHooks).some((f) => f.startsWith("astral.js.bak-"))).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("session-start injects compact handoff summary, warns on active lock collision, and fails closed when reading_off=true", () => {
+  const dir = mkdtempSync(join(tmpdir(), "router-handoff-"));
+  const repoDir = join(dir, "demo-proj");
+  const dataDir = join(dir, "data");
+  const sessionsDir = join(dir, "ai-sessions");
+  const handoffsDir = join(sessionsDir, "handoffs");
+  const dbPath = join(dir, "cortex.sqlite");
+  mkdirSync(join(repoDir, ".git"), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(handoffsDir, { recursive: true });
+
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE engrams (
+      engram_id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      shelf TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT,
+      private INTEGER NOT NULL DEFAULT 0,
+      redacted INTEGER NOT NULL DEFAULT 0,
+      project_slug TEXT,
+      tags_json TEXT NOT NULL DEFAULT '[]'
+    );
+  `);
+  db.prepare("INSERT INTO settings (key, value) VALUES ('reading_off', 'false')").run();
+  db.close();
+
+  const futureIso = new Date(Date.now() + 60 * 60_000).toISOString();
+  writeFileSync(join(handoffsDir, "demo-proj.json"), JSON.stringify({
+    owner_slot: "claude-b",
+    lock_expires_at: futureIso,
+    branch: "feat/handoff",
+    head_sha: "abc1234567890def",
+    last_verified: "bun test 42/42 pass",
+    next_exact_action: "wire session-start handoff and verify lock collision warning with a long trailing sentence ".repeat(4),
+  }));
+
+  const cli = resolve(import.meta.dir, "..", "src", "cli.ts");
+  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: dbPath };
+
+  try {
+    const res = spawnSync(process.execPath, [cli, "session-start"], {
+      input: JSON.stringify({ cwd: repoDir }),
+      encoding: "utf8",
+      env,
+    });
+    expect(res.status).toBe(0);
+    const out = res.stdout.trim();
+    const handoffLine = out.split("\n")[0]!;
+    expect(handoffLine.length).toBeGreaterThan(0);
+    expect(handoffLine.length).toBeLessThanOrEqual(300);
+    expect(handoffLine).toContain("LOCKED by claude-b");
+    expect(handoffLine).toContain("feat/handoff@abc123456789");
+    expect(handoffLine).toContain("bun test 42/42 pass");
+
+    // Malformed handoff returns null cleanly with exit 0 (no Handoff line emitted)
+    writeFileSync(join(handoffsDir, "demo-proj.json"), "{not json");
+    const badRes = spawnSync(process.execPath, [cli, "session-start"], {
+      input: JSON.stringify({ cwd: repoDir }),
+      encoding: "utf8",
+      env,
+    });
+    expect(badRes.status).toBe(0);
+    expect(badRes.stdout.trim()).not.toContain("Handoff [demo-proj]");
+
+    // reading_off=true fails closed even with a valid handoff file
+    writeFileSync(join(handoffsDir, "demo-proj.json"), JSON.stringify({
+      owner_slot: "claude-b",
+      lock_expires_at: futureIso,
+      branch: "main",
+      head_sha: "11112222",
+      next_exact_action: "secret next step",
+    }));
+    const db2 = new Database(dbPath);
+    db2.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('reading_off', 'true')").run();
+    db2.close();
+    const blockedRes = spawnSync(process.execPath, [cli, "session-start"], {
+      input: JSON.stringify({ cwd: repoDir }),
+      encoding: "utf8",
+      env,
+    });
+    expect(blockedRes.status).toBe(0);
+    expect(blockedRes.stdout.trim()).toBe("");
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows SQLite handle release */ }
+  }
 });

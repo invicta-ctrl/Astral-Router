@@ -58,7 +58,8 @@ const HINTS: [RegExp, string][] = [
   [/architecture|refactor|(restructure|structure) (it|the code|our code|this)/, "codebase-design improve-codebase-architecture"],
   [/why we (chose|picked|use|went)|decision record/, "addyosmani/documentation-and-adrs"],
   [/worktree|(two|both|several) branches/, "using-git-worktrees"],
-  [/subagents?\b|parallel agents?|agents? in parallel|(several|multiple) agents/, "dispatching-parallel-agents subagent-driven-development"],
+  [/\b(orchestrat\w*|subagents?|parallel agents?|agents? in parallel|(several|multiple) agents|multi[- ]?agent)\b|\bwriter\b.{0,40}\bauditor\b|\bauditor\b.{0,40}\bwriter\b/, "dispatching-parallel-agents subagent-driven-development"],
+  [/\b(tauri|three\.?js|webgl|cloudflare|durable objects?)\b/, "codebase-design"],
   [/click through|(in|with|using) (a|the|my) (real )?browser|screenshots?\b/, "browse"],
   [/\bhand.?off\b|(next|new) (session|chat) can/, "handoff"],
   [/diagrams?\b|flow ?chart/, "gstack/diagram"],
@@ -71,18 +72,18 @@ const PROSE = /caveman|cave[ -]?mode|terse[ -]prose/;
 const CATEGORIES: [RegExp, string][] = [
   [/\bplan(ning)?\b|\bspec\b|roadmap|brainstorm|requirements|tickets|design doc/, "planning"],
   [/research|investigat|compare|analy[sz]|survey|explore|what.?s working/, "research"],
-  [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace|diagnos|\bfix(es|ed|ing)?\b|\berrors?\b|timeout|outage|\b530\b|watchdog|troubleshoot|incident|recover/, "debugging"],
+  [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace|diagnos|\bfix(es|ed|ing)?\b|\berrors?\b|timeout|outage|\b530\b|watchdog|troubleshoot|incident|(?:error|crash|incident|failure|fail|outage|fault|disaster|rollback)\s+recover|\brecover(?:s|ed|ing)?\s+(?:from|after)\b/, "debugging"],
   [/\btdd\b|test[- ]driven|unit tests?|\btests?\b|\be2e\b|playwright|pytest|vitest|coverage|verif(y|ication)|regression/, "testing"],
-  [/\bui\b|\bux\b|front.?end|dashboard|landing page|web ?site|web ?page|accessib|a11y|css/, "design"],
+  [/\bui\b|\bux\b|front.?end|dashboard|landing page|web ?site|web ?page|accessib|a11y|css|three\.?js|\bwebgl\b/, "design"],
   [/secur|vulnerab|secrets?\b|authenticat|authoriz|oauth|owasp|harden(ing)?|\bleak(s|ed|ing)?\b|\bpii\b|credential|token|redac|sanitize/, "security"],
   [/code review|review.*(diff|\bpr\b|pull request|changes|code)|\bdiffs?\b|inspect.*(diff|changes|code|file)|bloat|tech(nical)? debt|refactor|\bdirty\b|\baudit\b/, "review"],
   [/\bship\b|deploy|release|open a pr\b|pull request|\bprs?\b|\bcommit(s|ted|ting)?\b|\bpush(ed|ing)?\b|\bbranch(es)?\b|\bmerge\b|worktree|sync.*repo/, "shipping"],
-  [/architecture|system design|domain model|schema|router|routing|classifier|pipeline|\bmcp\b|plugin|adapter/, "architecture"],
+  [/architecture|system design|domain model|schema|router|routing|classifier|pipeline|\bmcp\b|plugin|adapter|orchestrat|\bsubagents?\b|\bwriter\b|\bauditor\b|\btauri\b|cloudflare|durable objects?|\bworkers?\b/, "architecture"],
   [/\bpc\b|on my (pc|computer|machine)|local (file|repo|workspace|folder|git)|astral[- ]?bridge|handoff|pro[- ]?context/, "pc-bridge"],
   [/\brea\b|reverse engineer|ghidra|jadx|\bapk\b|decompile|disassembl|binary analysis/, "rea"],
   [/save (this|research|memory|note)|research.{0,24}save|remember|recall|personal context|past chats?|previous (chat|session|conversation)|astral[- ]?cortex|folio|engram/, "memory"],
 ];
-const CODING_FALLBACK_RE = /implement|coding|\bcode\b|script|function|module|class|\bcli\b|endpoint|feature|widen|improve|optimi[sz]|automate|hook|daemon|skill/;
+const CODING_FALLBACK_RE = /implement|coding|\bcode\b|script|function|module|class|\bcli\b|endpoint|feature|widen|improve|optimi[sz]|automate|hook|daemon|skill|\btauri\b|three\.?js|\bwebgl\b|cloudflare|durable objects?|\bworkers?\b/;
 
 const DELEGATE_RE = /\bsubagents?\b|parallel agents?|delegate|orchestrat|multi[- ]?agent|team of agents|wave/i;
 
@@ -96,8 +97,8 @@ const FACET_ANCHORS: Record<string, string[]> = {
   security: ["security-review"],
   review: ["review", "ponytail-audit", "ponytail-debt"],
   shipping: ["addyosmani/git-workflow-and-versioning", "gstack-ship", "verification-before-completion"],
-  architecture: ["codebase-design", "improve-codebase-architecture", "mcp-builder"],
-  coding: ["verification-before-completion", "ponytail-audit"],
+  architecture: ["codebase-design", "improve-codebase-architecture", "mcp-builder", "subagent-driven-development"],
+  coding: ["verification-before-completion", "ponytail-audit", "codebase-design"],
 };
 
 export function detectCategories(task: string): string[] {

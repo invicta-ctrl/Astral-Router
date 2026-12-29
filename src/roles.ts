@@ -158,13 +158,59 @@ export function resolveVaultRouterDir(vaultDir?: string): string | null {
   return null;
 }
 
+const VALID_TIERS = new Set<string>(WATERFALL_TIERS);
+const isValidTier = (t: unknown): t is WaterfallTier => typeof t === "string" && VALID_TIERS.has(t);
+const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+function sanitizeWaterfall(list: unknown, fallback: readonly WaterfallTier[]): WaterfallTier[] {
+  if (!Array.isArray(list)) return [...fallback];
+  const out: WaterfallTier[] = [];
+  for (const item of list) {
+    if (isValidTier(item) && !out.includes(item)) out.push(item);
+  }
+  return out.length ? out : [...fallback];
+}
+
+function sanitizeRolesConfig(raw: unknown): ModelRolesConfig | null {
+  if (!isPlainObject(raw)) return null;
+  const waterfall_order = sanitizeWaterfall(raw.waterfall_order, WATERFALL_TIERS);
+  const rawTiers = isPlainObject(raw.tiers) ? raw.tiers : {};
+  const tiers = { ...BUILTIN_DEFAULT_ROLES.tiers };
+  for (const tier of WATERFALL_TIERS) {
+    const entry = rawTiers[tier];
+    if (isPlainObject(entry)) {
+      tiers[tier] = { ...tiers[tier], ...entry, requires_network: typeof entry.requires_network === "boolean" ? entry.requires_network : tiers[tier].requires_network };
+    }
+  }
+  const rawRoles = isPlainObject(raw.roles) ? raw.roles : {};
+  const roles = { ...BUILTIN_DEFAULT_ROLES.roles };
+  for (const role of COGNITIVE_ROLES) {
+    const entry = rawRoles[role];
+    if (!isPlainObject(entry)) continue;
+    const waterfall = sanitizeWaterfall(entry.waterfall, waterfall_order);
+    const primary_tier = isValidTier(entry.primary_tier) ? entry.primary_tier : (waterfall[0] ?? roles[role].primary_tier);
+    roles[role] = { ...roles[role], ...entry, primary_tier, waterfall };
+  }
+  return {
+    schema_version: typeof raw.schema_version === "string" ? raw.schema_version : BUILTIN_DEFAULT_ROLES.schema_version,
+    ...(typeof raw.updated_at === "string" ? { updated_at: raw.updated_at } : {}),
+    waterfall_order,
+    tiers,
+    roles,
+  };
+}
+
 export function loadModelRoles(vaultDir?: string): { config: ModelRolesConfig; source_path: string | null } {
   const dir = resolveVaultRouterDir(vaultDir);
   if (dir) {
     const file = join(dir, "model-roles.json");
     if (existsSync(file)) {
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as ModelRolesConfig;
-      return { config: parsed, source_path: file };
+      try {
+        const sanitized = sanitizeRolesConfig(JSON.parse(readFileSync(file, "utf8")));
+        if (sanitized) return { config: sanitized, source_path: file };
+      } catch {
+        // malformed JSON falls back safely to builtin defaults
+      }
     }
   }
   return { config: BUILTIN_DEFAULT_ROLES, source_path: null };
@@ -175,8 +221,14 @@ export function loadRoleBenchmarks(vaultDir?: string): { config: RoleBenchmarksC
   if (dir) {
     const file = join(dir, "role-benchmarks.json");
     if (existsSync(file)) {
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as RoleBenchmarksConfig;
-      return { config: parsed, source_path: file };
+      try {
+        const parsed = JSON.parse(readFileSync(file, "utf8"));
+        if (isPlainObject(parsed) && isPlainObject(parsed.benchmarks)) {
+          return { config: parsed as unknown as RoleBenchmarksConfig, source_path: file };
+        }
+      } catch {
+        // malformed JSON returns null cleanly
+      }
     }
   }
   return { config: null, source_path: null };
@@ -210,16 +262,19 @@ export function resolveRoleWaterfall(
 ): ResolvedRoleRoute {
   const { config } = loadModelRoles(vaultDir);
   const { config: benchmarks } = loadRoleBenchmarks(vaultDir);
-  const def = config.roles[role];
-  const mode = availability?.routerMode ?? (process.env.ASTRAL_ROUTER_MODE as "auto" | "local" | "off" | undefined) ?? "auto";
+  const def = config.roles[role] ?? BUILTIN_DEFAULT_ROLES.roles[role];
+  const rawMode = availability?.routerMode ?? process.env.ASTRAL_ROUTER_MODE;
+  const mode: "auto" | "local" | "off" = rawMode === "local" || rawMode === "off" ? rawMode : "auto";
+  const isNetworkTier = (tier: WaterfallTier): boolean =>
+    Boolean(config.tiers[tier]?.requires_network ?? (tier === "tier2_edge_deep" || tier === "tier3_frontier"));
+  const allowed = (tier: WaterfallTier): boolean => mode !== "local" || !isNetworkTier(tier);
 
   const isTierAvailable = (tier: WaterfallTier): boolean => {
     if (tier === "tier0_deterministic") return true;
-    if (mode === "off") return false;
+    if (mode === "off" || !allowed(tier)) return false;
     if (tier === "tier1_local_gpu") {
       return availability?.localGpuAvailable ?? Boolean(process.env.ASTRAL_LOCAL_LLM_URL);
     }
-    if (mode === "local") return false;
     if (tier === "tier2_edge_deep") {
       return availability?.edgeAvailable ?? Boolean(process.env.ASTRAL_EDGE_LLM_URL);
     }
@@ -229,15 +284,22 @@ export function resolveRoleWaterfall(
     return false;
   };
 
-  const primaryIdx = WATERFALL_TIERS.indexOf(def.primary_tier);
-  // Build fallback probe order: primary_tier downward to tier0, or if primary is unavailable, try remaining available tiers then tier0
-  const probeOrder: WaterfallTier[] = mode === "off"
-    ? ["tier0_deterministic"]
-    : [
-        def.primary_tier,
-        ...WATERFALL_TIERS.slice(0, primaryIdx).reverse(),
-        ...WATERFALL_TIERS.slice(primaryIdx + 1),
-      ];
+  const configuredOrder = sanitizeWaterfall(def.waterfall, sanitizeWaterfall(config.waterfall_order, WATERFALL_TIERS));
+  const primaryTier = isValidTier(def.primary_tier) ? def.primary_tier : (configuredOrder[0] ?? "tier0_deterministic");
+  let probeOrder: WaterfallTier[];
+  if (mode === "off") {
+    probeOrder = ["tier0_deterministic"];
+  } else {
+    probeOrder = [];
+    if (allowed(primaryTier)) probeOrder.push(primaryTier);
+    // Probe remaining configured tiers in def.waterfall order before the guaranteed offline tier0 floor.
+    for (const tier of configuredOrder) {
+      if (tier !== "tier0_deterministic" && tier !== primaryTier && allowed(tier)) {
+        probeOrder.push(tier);
+      }
+    }
+    if (!probeOrder.includes("tier0_deterministic")) probeOrder.push("tier0_deterministic");
+  }
 
   const attempted: WaterfallTier[] = [];
   let selected: WaterfallTier = "tier0_deterministic";
@@ -253,7 +315,7 @@ export function resolveRoleWaterfall(
     role,
     selected_tier: selected,
     attempted_waterfall: attempted,
-    fell_back: selected !== def.primary_tier,
+    fell_back: selected !== primaryTier,
     benchmark: benchmarks?.benchmarks?.[role]?.[selected] ?? null,
   };
 }

@@ -14,8 +14,8 @@ export interface CortexReadOnlyResult {
 }
 
 export function resolveCortexDbPath(): string | null {
-  if (process.env.ASTRAL_CORTEX_DB && existsSync(process.env.ASTRAL_CORTEX_DB)) {
-    return process.env.ASTRAL_CORTEX_DB;
+  if (process.env.ASTRAL_CORTEX_DB) {
+    return existsSync(process.env.ASTRAL_CORTEX_DB) ? process.env.ASTRAL_CORTEX_DB : null;
   }
   const localAppData = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
   const defaultDb = join(localAppData, "Astral", "Cortex", "index", "cortex.sqlite");
@@ -39,6 +39,22 @@ export function resolveCortexDbPath(): string | null {
     if (existsSync(hashedDb)) return hashedDb;
   }
   return existsSync(defaultDb) ? defaultDb : null;
+}
+
+export function isCortexReadingOff(dbPath?: string | null): boolean {
+  const target = dbPath ?? resolveCortexDbPath();
+  if (!target || !existsSync(target)) return false;
+  let db: Database | null = null;
+  try {
+    db = new Database(target, { readonly: true });
+    db.exec("PRAGMA busy_timeout = 250;");
+    const row = db.query("SELECT value FROM settings WHERE key = 'reading_off'").get() as { value?: string } | null;
+    return row?.value === "true";
+  } catch {
+    return true;
+  } finally {
+    db?.close();
+  }
 }
 
 export function queryCortexReadOnly(
@@ -140,7 +156,7 @@ export function cortexSessionContextReadOnly(projectSlug?: string, dbPath?: stri
     const summary = `Astral Cortex (${projectSlug ?? "global"}): ${rows.map((r) => `[${r.shelf}] ${r.title}`).join("; ")}`;
     return { available: true, blocked: false, summary };
   } catch {
-    return { available: false, blocked: false, summary: "" };
+    return { available: true, blocked: true, summary: "" };
   } finally {
     db?.close();
   }

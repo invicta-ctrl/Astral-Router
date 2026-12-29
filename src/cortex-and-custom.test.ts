@@ -97,7 +97,9 @@ test("fail-closed kill switch: READING_OFF and WRITING_OFF short-circuit with ze
 
 test("zero split memory.db: when Cortex manager is active and unreachable, memory_save fails closed", async () => {
   const prevDisabled = process.env.ASTRAL_CORTEX_DISABLED;
+  const prevDb = process.env.ASTRAL_CORTEX_DB;
   delete process.env.ASTRAL_CORTEX_DISABLED;
+  process.env.ASTRAL_CORTEX_DB = join(import.meta.dir, "__nonexistent_cortex_test.sqlite");
 
   const unavailableManager: Manager = {
     async use() {
@@ -130,7 +132,112 @@ test("zero split memory.db: when Cortex manager is active and unreachable, memor
     });
     expect(saveRes.isError).toBe(true);
     expect(saveRes.content[0]!.text).toContain("fail-closed");
+
+    const delRes = await handlers.get("memory_delete")!({ id: 1 });
+    expect(delRes.isError).toBe(true);
+    expect(delRes.content[0]!.text).toContain("fail-closed");
+
+    const ctxRes = await handlers.get("project_context")!({ cwd: join(import.meta.dir, "..") });
+    expect(ctxRes.isError).toBe(true);
+    expect(ctxRes.content[0]!.text).toContain("fail-closed");
   } finally {
     if (prevDisabled !== undefined) process.env.ASTRAL_CORTEX_DISABLED = prevDisabled;
+    if (prevDb !== undefined) process.env.ASTRAL_CORTEX_DB = prevDb;
+    else delete process.env.ASTRAL_CORTEX_DB;
+  }
+});
+
+test("registerMemory returns cortex.text when ok without parsed.data, forwards kind tag, and enforces remote fail-closed", async () => {
+  const prevDisabled = process.env.ASTRAL_CORTEX_DISABLED;
+  const prevRemote = process.env.ASTRAL_MEMORIA_MCP_URL;
+  const origFetch = globalThis.fetch;
+  delete process.env.ASTRAL_CORTEX_DISABLED;
+
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  let mode: "plain-text" | "offline" = "plain-text";
+  const mockManager: Manager = {
+    async use(_name, fn) {
+      const fakeClient = {
+        async callTool(req: { name: string; arguments: Record<string, unknown> }) {
+          if (mode === "offline") throw new Error("cortex offline");
+          calls.push({ name: req.name, args: req.arguments });
+          return { isError: false, content: [{ type: "text", text: "Plain Cortex response OK" }] };
+        },
+      };
+      return fn(fakeClient as never, {} as never);
+    },
+    status: () => [],
+    stopAll: async () => {},
+  };
+
+  const server = new McpServer({ name: "test-router-text", version: "1.0.0" });
+  const handlers = new Map<string, (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>>();
+  const origRegister = server.registerTool.bind(server);
+  (server as unknown as { registerTool: typeof server.registerTool }).registerTool = ((
+    name: string,
+    config: unknown,
+    cb: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>,
+  ) => {
+    handlers.set(name, cb);
+    return origRegister(name, config as never, cb as never);
+  }) as typeof server.registerTool;
+
+  registerMemory(server, mockManager);
+
+  try {
+    const savePlain = await handlers.get("memory_save")!({
+      scope: "global",
+      kind: "decision",
+      title: "Plain text",
+      content: "Returns text directly",
+    });
+    expect(savePlain.isError).toBeUndefined();
+    expect(savePlain.content[0]!.text).toBe("Plain Cortex response OK");
+
+    const searchPlain = await handlers.get("memory_search")!({ query: "plain", kind: "decision", limit: 5 });
+    expect(searchPlain.isError).toBeUndefined();
+    expect(searchPlain.content[0]!.text).toBe("Plain Cortex response OK");
+    expect(calls.find((c) => c.name === "cortex_search")?.args.tag).toBe("decision");
+
+    const prevCalls = calls.length;
+    const ctxPlain = await handlers.get("project_context")!({ cwd: join(import.meta.dir, "..") });
+    expect(ctxPlain.isError).toBeUndefined();
+    expect(ctxPlain.content[0]!.text).toBe("Plain Cortex response OK");
+    expect(calls.length).toBe(prevCalls + 1);
+    expect(calls.at(-1)?.name).toBe("cortex_search");
+
+    // Remote fallback forwards tags and fails closed on READING_OFF / WRITING_OFF
+    mode = "offline";
+    process.env.ASTRAL_MEMORIA_MCP_URL = "http://127.0.0.1:1/mock";
+    let capturedBody: { params?: { arguments?: Record<string, unknown> } } | null = null;
+    globalThis.fetch = (async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? "{}")) as { params?: { arguments?: Record<string, unknown> } };
+      return new Response(
+        JSON.stringify({
+          result: {
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ ok: false, error: "WRITING_OFF", message: "Remote write disabled" }) }],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const remoteBlocked = await handlers.get("memory_save")!({
+      scope: "global",
+      kind: "decision",
+      title: "Remote blocked",
+      content: "Check tags and fail-closed",
+      tags: ["custom-tag"],
+    });
+    expect(remoteBlocked.isError).toBe(true);
+    expect(remoteBlocked.content[0]!.text).toContain("WRITING_OFF");
+    expect(capturedBody!.params!.arguments!.tags).toEqual(["custom-tag", "decision", "global"]);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevDisabled !== undefined) process.env.ASTRAL_CORTEX_DISABLED = prevDisabled;
+    else delete process.env.ASTRAL_CORTEX_DISABLED;
+    if (prevRemote !== undefined) process.env.ASTRAL_MEMORIA_MCP_URL = prevRemote;
+    else delete process.env.ASTRAL_MEMORIA_MCP_URL;
   }
 });
