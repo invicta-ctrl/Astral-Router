@@ -27,11 +27,15 @@ jobs:
       - run: bun test ./worker/worker.test.ts
       - name: Render wrangler.toml from repo variables
         if: env.READY == 'true'
+        env:
+          ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          D1_ID: ${{ vars.ROUTER_D1_ID }}
+          DOMAIN: ${{ vars.ROUTER_DOMAIN }}
         run: |
           sed \
-            -e "s|<YOUR_CLOUDFLARE_ACCOUNT_ID>|${{ vars.CLOUDFLARE_ACCOUNT_ID }}|g" \
-            -e "s|<YOUR_D1_DATABASE_ID>|${{ vars.ROUTER_D1_ID }}|g" \
-            -e "s|astral-router.example.com|${{ vars.ROUTER_DOMAIN }}|g" \
+            -e "s|<YOUR_CLOUDFLARE_ACCOUNT_ID>|${ACCOUNT_ID}|g" \
+            -e "s|<YOUR_D1_DATABASE_ID>|${D1_ID}|g" \
+            -e "s|astral-router.example.com|${DOMAIN}|g" \
             worker/wrangler.example.toml > worker/wrangler.toml
       - name: Deploy astral-router-worker
         if: env.READY == 'true'
