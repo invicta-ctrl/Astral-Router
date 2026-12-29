@@ -163,7 +163,15 @@ export function registerMemory(server: McpServer, manager?: Manager) {
     });
     if (remote.ok && remote.text) return reply(remote.text);
 
-    // Fail-safe local fallback if Cortex & Memoria are unavailable
+    // Prevent split memory.db when Cortex manager is active: fail closed instead of diverging writes.
+    if (manager && process.env.ASTRAL_CORTEX_DISABLED !== "1") {
+      return {
+        content: [{ type: "text" as const, text: "Cortex unavailable: refused split write to legacy memory.db (fail-closed)." }],
+        isError: true,
+      };
+    }
+
+    // Legacy local fallback only when running standalone without Cortex manager (e.g. unit tests)
     const saved = save({ ...args, source: "mcp" });
     return reply(`Saved memory #${saved.id} (${saved.project_slug ? `project ${saved.project_slug}` : "global"}).`);
   });
@@ -208,7 +216,15 @@ export function registerMemory(server: McpServer, manager?: Manager) {
     });
     if (remote.ok && remote.text) return reply(remote.text);
 
-    // Fail-safe local fallback
+    // Prevent split memory.db reads when Cortex manager is active
+    if (manager && process.env.ASTRAL_CORTEX_DISABLED !== "1") {
+      return {
+        content: [{ type: "text" as const, text: "Cortex unavailable: refused split read from legacy memory.db (fail-closed)." }],
+        isError: true,
+      };
+    }
+
+    // Legacy local fallback only when running standalone without Cortex manager
     const found = search(args.query, { slug: project, kind: args.kind, limit: args.limit });
     if (!found.length) return reply("No stored notes match.");
     const notes = found.map((m) =>

@@ -23104,6 +23104,216 @@
      "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
+   },
+   {
+    "name": "cortex_sync_brief",
+    "description": "Return compact delta manifest (pending_llm, orphans, stale_folios, recent_self) so an agent can sync the brain in one call.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      }
+     },
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+   },
+   {
+    "name": "cortex_apply_sync",
+    "description": "Commit tags, bounded Hebbian links, and AI-brain lessons strictly to the AI layer, and stage Human Folio updates as citation-verified HITL Proposals.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "tags": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "engram_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "tags": {
+          "type": "array",
+          "items": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "required": [
+         "engram_id",
+         "tags"
+        ],
+        "additionalProperties": false
+       }
+      },
+      "links": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "source_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "target_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "relation": {
+          "type": "string",
+          "enum": [
+           "authored",
+           "provenance",
+           "inferred"
+          ]
+         },
+         "weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+         }
+        },
+        "required": [
+         "source_id",
+         "target_id",
+         "relation"
+        ],
+        "additionalProperties": false
+       }
+      },
+      "ai_lessons": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "category": {
+          "type": "string",
+          "enum": [
+           "playbooks",
+           "research",
+           "postmortems",
+           "sessions"
+          ]
+         },
+         "slug": {
+          "type": "string",
+          "minLength": 1
+         },
+         "title": {
+          "type": "string",
+          "minLength": 1
+         },
+         "content": {
+          "type": "string",
+          "minLength": 1
+         },
+         "project_slug": {
+          "type": [
+           "string",
+           "null"
+          ]
+         }
+        },
+        "required": [
+         "category",
+         "slug",
+         "title",
+         "content"
+        ],
+        "additionalProperties": false
+       }
+      },
+      "folio_proposals": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "folio_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "title": {
+          "type": "string"
+         },
+         "project_slug": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "sections": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "id": {
+             "type": "string",
+             "minLength": 1
+            },
+            "heading": {
+             "type": "string",
+             "minLength": 1
+            },
+            "author_scope": {
+             "type": "string",
+             "enum": [
+              "self",
+              "ai",
+              "mixed"
+             ]
+            },
+            "lines": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "text": {
+                "type": "string",
+                "minLength": 1
+               },
+               "citations": {
+                "type": "array",
+                "items": {
+                 "type": "string",
+                 "minLength": 1
+                },
+                "minItems": 1
+               }
+              },
+              "required": [
+               "text",
+               "citations"
+              ],
+              "additionalProperties": false
+             }
+            }
+           },
+           "required": [
+            "id",
+            "heading",
+            "author_scope",
+            "lines"
+           ],
+           "additionalProperties": false
+          }
+         }
+        },
+        "required": [
+         "folio_id",
+         "sections"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
    }
   ]
  }

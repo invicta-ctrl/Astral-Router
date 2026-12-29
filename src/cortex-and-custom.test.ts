@@ -94,3 +94,43 @@ test("fail-closed kill switch: READING_OFF and WRITING_OFF short-circuit with ze
     if (prevDisabled !== undefined) process.env.ASTRAL_CORTEX_DISABLED = prevDisabled;
   }
 });
+
+test("zero split memory.db: when Cortex manager is active and unreachable, memory_save fails closed", async () => {
+  const prevDisabled = process.env.ASTRAL_CORTEX_DISABLED;
+  delete process.env.ASTRAL_CORTEX_DISABLED;
+
+  const unavailableManager: Manager = {
+    async use() {
+      throw new Error("cortex process offline");
+    },
+    status: () => [],
+    stopAll: async () => {},
+  };
+
+  const server = new McpServer({ name: "test-router-nosplit", version: "1.0.0" });
+  const handlers = new Map<string, (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>>();
+  const origRegister = server.registerTool.bind(server);
+  (server as unknown as { registerTool: typeof server.registerTool }).registerTool = ((
+    name: string,
+    config: unknown,
+    cb: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>,
+  ) => {
+    handlers.set(name, cb);
+    return origRegister(name, config as never, cb as never);
+  }) as typeof server.registerTool;
+
+  registerMemory(server, unavailableManager);
+
+  try {
+    const saveRes = await handlers.get("memory_save")!({
+      scope: "global",
+      kind: "decision",
+      title: "Must not split",
+      content: "Must fail closed without writing to legacy memory.db",
+    });
+    expect(saveRes.isError).toBe(true);
+    expect(saveRes.content[0]!.text).toContain("fail-closed");
+  } finally {
+    if (prevDisabled !== undefined) process.env.ASTRAL_CORTEX_DISABLED = prevDisabled;
+  }
+});
