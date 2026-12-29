@@ -8,15 +8,25 @@ on:
       - ".github/workflows/deploy-worker.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    env:
+      # A step's `if` cannot read secrets, so whether they are set is worked out here.
+      READY: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && vars.CLOUDFLARE_ACCOUNT_ID != '' && vars.ROUTER_D1_ID != '' && vars.ROUTER_DOMAIN != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+        with:
+          no-cache: true
       - run: bun test ./worker/worker.test.ts
       - name: Render wrangler.toml from repo variables
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && vars.CLOUDFLARE_ACCOUNT_ID != '' && vars.ROUTER_D1_ID != '' && vars.ROUTER_DOMAIN != '' }}
+        if: env.READY == 'true'
         run: |
           sed \
             -e "s|<YOUR_CLOUDFLARE_ACCOUNT_ID>|${{ vars.CLOUDFLARE_ACCOUNT_ID }}|g" \
@@ -24,7 +34,7 @@ jobs:
             -e "s|astral-router.example.com|${{ vars.ROUTER_DOMAIN }}|g" \
             worker/wrangler.example.toml > worker/wrangler.toml
       - name: Deploy astral-router-worker
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && vars.CLOUDFLARE_ACCOUNT_ID != '' && vars.ROUTER_D1_ID != '' && vars.ROUTER_DOMAIN != '' }}
+        if: env.READY == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
