@@ -1,4 +1,5 @@
 # Cloudflare Builds copies this to wrangler.toml, fills the placeholders and deploys on every push to main that changes worker/.
+# Secrets are set on the Worker in Cloudflare, never here; a deploy keeps them.
 name = "astral-router-worker"
 account_id = "<YOUR_CLOUDFLARE_ACCOUNT_ID>"
 main = "src/index.ts"
