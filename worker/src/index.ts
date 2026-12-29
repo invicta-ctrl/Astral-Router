@@ -4,6 +4,7 @@ import { createWorkerOAuth, timingSafeSame } from "./oauth";
 export interface D1Result<T = Record<string, unknown>> {
   results: T[];
   success: boolean;
+  meta?: { rows_read?: number; rows_written?: number };
 }
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
@@ -225,30 +226,90 @@ function textResult(text: string, isError = false) {
 }
 
 type CachedStats = { skills: number; aas: number; refs: number };
-let statsCache: { at: number; stats: CachedStats } | null = null;
-let skillsCache: { at: number; rows: SkillRow[] } | null = null;
+/** What every request needs from the meta table: read as one query, then kept in memory. */
+type CatalogMeta = { hash: string; stats: CachedStats; partners: Record<string, string[]> };
+let metaCache: { at: number; meta: CatalogMeta } | null = null;
+let skillsCache: { hash: string; rows: SkillRow[] } | null = null;
 const CACHE_TTL_MS = 5 * 60_000;
 
-async function getCachedStats(db: D1Database): Promise<CachedStats> {
-  const now = Date.now();
-  if (statsCache && now - statsCache.at < CACHE_TTL_MS) return statsCache.stats;
-  const row = await db.prepare("SELECT value FROM meta WHERE key = 'stats'").first<{ value: string }>().catch(() => null);
-  let stats: CachedStats = { skills: 0, aas: 0, refs: 0 };
-  if (row?.value) {
-    try { stats = JSON.parse(row.value) as CachedStats; } catch { /* fallback */ }
-  }
-  statsCache = { at: now, stats };
-  return stats;
+function parsed<T>(value: string | undefined, fallback: T): T {
+  if (!value) return fallback;
+  try { return JSON.parse(value) as T; } catch { return fallback; }
 }
 
-async function getCachedSkills(db: D1Database): Promise<SkillRow[]> {
+async function getMeta(db: D1Database): Promise<CatalogMeta> {
   const now = Date.now();
-  if (skillsCache && now - skillsCache.at < CACHE_TTL_MS) return skillsCache.rows;
+  if (metaCache && now - metaCache.at < CACHE_TTL_MS) return metaCache.meta;
+  const rows = await db.prepare("SELECT key, value FROM meta WHERE key IN ('catalog_hash', 'stats', 'partners')")
+    .all<{ key: string; value: string }>().then((r) => r.results, () => []);
+  const value = (key: string) => rows.find((r) => r.key === key)?.value;
+  const meta: CatalogMeta = {
+    hash: value("catalog_hash") ?? "",
+    stats: parsed(value("stats"), { skills: 0, aas: 0, refs: 0 }),
+    partners: parsed(value("partners"), {}),
+  };
+  metaCache = { at: now, meta };
+  return meta;
+}
+
+/** The whole skill list is read again only when the catalog changed, not every five minutes. */
+async function getCachedSkills(db: D1Database): Promise<SkillRow[]> {
+  const { hash } = await getMeta(db);
+  if (skillsCache?.hash === hash) return skillsCache.rows;
   const { results } = await db
     .prepare("SELECT slug, source, description, lines, preferred, explicit FROM skills")
     .all<SkillRow>();
-  skillsCache = { at: now, rows: results };
+  skillsCache = { hash, rows: results };
   return results;
+}
+
+// ---- the day's write limit ----
+// D1's free plan allows 100,000 written rows a day for the whole account, and past that every database on it stops until
+// 00:00 UTC. This Worker stops well before, and what is left waits for the next day.
+const MAX_DAILY_WRITES = 30_000;
+/** Learning stops first, so that it never uses up what a small catalog update needs. A whole new catalog takes about 14,000. */
+const MAX_DAILY_LEARNING_WRITES = 20_000;
+const MAX_ROWS_PER_PUSH = 50;
+const SAME_EVENT_MS = 30 * 60_000; // the router counts one use of a skill in this time anyway
+const today = () => new Date().toISOString().slice(0, 10);
+
+async function writtenToday(db: D1Database): Promise<number> {
+  const row = await db.prepare("SELECT value FROM meta WHERE key = 'writes'").first<{ value: string }>();
+  const used = parsed(row?.value, { day: "", rows: 0 });
+  return used.day === today() ? used.rows : 0;
+}
+
+/** Runs the statements and adds the rows D1 says they wrote to the day's count. */
+async function write(db: D1Database, stmts: D1PreparedStatement[]): Promise<void> {
+  if (!stmts.length) return;
+  const results = await db.batch(stmts);
+  const rows = results.reduce((sum, r) => sum + (r.meta?.rows_written ?? 1), 1); // and one for the count itself
+  await db.prepare(
+    "INSERT INTO meta (key, value) VALUES ('writes', json_object('day', ?1, 'rows', ?2)) ON CONFLICT(key) DO UPDATE SET value = " +
+      "json_object('day', ?1, 'rows', ?2 + CASE WHEN json_extract(value, '$.day') = ?1 THEN json_extract(value, '$.rows') ELSE 0 END)",
+  ).bind(today(), rows).run();
+}
+
+const setMeta = (db: D1Database, key: string, value: string) =>
+  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE meta.value IS NOT excluded.value")
+    .bind(key, value);
+
+const recentEvents = new Map<string, number>();
+
+/** Notes a use for the PC to learn from. It must never fail a route or a read, so any trouble means nothing is noted. */
+async function noteEvent(db: D1Database, kind: "route" | "read", client: string, project: string, words: string, skills: string) {
+  const now = Date.now();
+  const key = [kind, client, project, words, skills].join("\0");
+  if (now - (recentEvents.get(key) ?? 0) < SAME_EVENT_MS) return;
+  try {
+    if ((await writtenToday(db)) >= MAX_DAILY_LEARNING_WRITES) return;
+    await write(db, [
+      db.prepare("INSERT INTO learning_events (kind, client, project, words, skills, at, pulled) VALUES (?, ?, ?, ?, ?, ?, 0)")
+        .bind(kind, client, project, words, skills, now),
+    ]);
+    if (recentEvents.size >= 500) recentEvents.clear();
+    recentEvents.set(key, now);
+  } catch { /* over a limit or busy: the skill still opens */ }
 }
 
 async function handleRouteTask(
@@ -338,11 +399,8 @@ async function handleRouteTask(
   const primaryPath = chosen[0]?.slug ?? `aas/${aasHits[0]!.id}`;
   const pickSlugs = chosen.length ? chosen.map((s) => s.slug) : aasHits.map((a) => `aas/${a.id}`);
 
-  // Record cloud learning event for later sync back to local PC
-  await db
-    .prepare("INSERT INTO learning_events (kind, client, project, words, skills, at, pulled) VALUES ('route', ?, ?, ?, ?, ?, 0)")
-    .bind(client, String(args.project ?? ""), [...asked].slice(0, 25).join(" "), pickSlugs.join("\n"), Date.now())
-    .run();
+  // For the PC to learn from at its next sync
+  await noteEvent(db, "route", client, String(args.project ?? ""), [...asked].slice(0, 25).join(" "), pickSlugs.join("\n"));
 
   // Auto-inline primary skill instructions directly from D1
   let inlined = "";
@@ -379,6 +437,14 @@ async function handleRouteTask(
         aasHits.slice(1).map((a) => `- aas/${a.id}: ${a.description.slice(0, 180)}\n  read_skill path: aas/${a.id}`).join("\n"),
     );
   }
+  // Learned on the PC from skills opened together again and again: offered beside the picks, never picked for it.
+  const { partners } = await getMeta(db);
+  const tied = [...new Set(chosen.flatMap((s) => partners[s.slug] ?? []))]
+    .flatMap((slug) => allSkills.find((s) => s.slug === slug && !s.explicit && !seenBase.has(slug.slice(slug.lastIndexOf("/") + 1))) ?? [])
+    .slice(0, 2);
+  if (tied.length) {
+    blocks.push(`## OFTEN USED TOGETHER WITH THESE (optional):\n${tied.map((s) => `- ${s.slug}: ${s.description.slice(0, 180)}`).join("\n")}`);
+  }
   return blocks.join("\n\n");
 }
 
@@ -403,10 +469,7 @@ async function handleReadSkill(
   }
   if (!content) return { text: `Skill not found in cloud catalog: ${clean}. Run sync-cloud from your PC or check fs_list.`, isError: true };
 
-  await db
-    .prepare("INSERT INTO learning_events (kind, client, project, words, skills, at, pulled) VALUES ('read', ?, '', '', ?, ?, 0)")
-    .bind(client, clean, Date.now())
-    .run();
+  await noteEvent(db, "read", client, "", "", clean);
 
   const { text } = sliceLines(content, args.startLine, args.endLine);
   return { text: `<!-- SOURCE: ${source} (Astral Router Cloud) -->\n${text}` };
@@ -436,8 +499,8 @@ export default {
     const { pathname } = url;
 
     if (pathname === "/health") {
-      // Zero COUNT(*) table scans: reads 1 cached meta row on cold start, 0 D1 rows when warm.
-      const stats = await getCachedStats(env.DB);
+      // Zero COUNT(*) table scans: reads 3 cached meta rows on cold start, 0 D1 rows when warm.
+      const { stats } = await getMeta(env.DB);
       return Response.json({
         status: "ok",
         name: "astral-router",
@@ -457,27 +520,18 @@ export default {
         return new Response("Unauthorized", { status: 401 });
       }
       if (pathname === "/api/sync/state" && request.method === "GET") {
-        const hashRow = await env.DB.prepare("SELECT value FROM meta WHERE key = 'catalog_hash'").first<{ value: string }>().catch(() => null);
-        const stats = await getCachedStats(env.DB);
-        return Response.json({ catalog_hash: hashRow?.value ?? "", stats });
+        metaCache = null;
+        const meta = await getMeta(env.DB);
+        return Response.json({ catalog_hash: meta.hash, stats: meta.stats, partners: meta.partners });
       }
       if (pathname === "/api/sync/state" && request.method === "POST") {
-        const body = (await request.json()) as { catalog_hash?: string; stats?: CachedStats };
+        const body = (await request.json()) as { catalog_hash?: string; stats?: CachedStats; partners?: Record<string, string[]> };
         const stmts: D1PreparedStatement[] = [];
-        if (typeof body.catalog_hash === "string") {
-          stmts.push(
-            env.DB.prepare("INSERT INTO meta (key, value) VALUES ('catalog_hash', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-              .bind(body.catalog_hash),
-          );
-        }
-        if (body.stats) {
-          stmts.push(
-            env.DB.prepare("INSERT INTO meta (key, value) VALUES ('stats', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-              .bind(JSON.stringify(body.stats)),
-          );
-          statsCache = { at: Date.now(), stats: body.stats };
-        }
-        if (stmts.length) await env.DB.batch(stmts);
+        if (typeof body.catalog_hash === "string") stmts.push(setMeta(env.DB, "catalog_hash", body.catalog_hash));
+        if (body.stats) stmts.push(setMeta(env.DB, "stats", JSON.stringify(body.stats)));
+        if (body.partners) stmts.push(setMeta(env.DB, "partners", JSON.stringify(body.partners)));
+        await write(env.DB, stmts);
+        metaCache = null;
         return Response.json({ ok: true });
       }
       if (pathname === "/api/sync/manifest" && request.method === "GET") {
@@ -498,6 +552,12 @@ export default {
           catalog_hash?: string;
           stats?: CachedStats;
         };
+        if ((body.skills?.length ?? 0) + (body.aas?.length ?? 0) + (body.refs?.length ?? 0) > MAX_ROWS_PER_PUSH) {
+          return Response.json({ error: "TOO_MANY", message: `Send at most ${MAX_ROWS_PER_PUSH} at a time.` }, { status: 413 });
+        }
+        if ((await writtenToday(env.DB)) >= MAX_DAILY_WRITES) {
+          return Response.json({ error: "DAILY_WRITE_LIMIT", message: "Today's write limit is reached. The rest can go after 00:00 UTC." }, { status: 429 });
+        }
         const nowIso = new Date().toISOString();
         const stmts: D1PreparedStatement[] = [];
         for (const s of body.skills ?? []) {
@@ -535,20 +595,10 @@ export default {
             ).bind(r.id, r.content, r.sha256, nowIso),
           );
         }
-        if (typeof body.catalog_hash === "string") {
-          stmts.push(
-            env.DB.prepare("INSERT INTO meta (key, value) VALUES ('catalog_hash', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-              .bind(body.catalog_hash),
-          );
-        }
-        if (body.stats) {
-          stmts.push(
-            env.DB.prepare("INSERT INTO meta (key, value) VALUES ('stats', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-              .bind(JSON.stringify(body.stats)),
-          );
-          statsCache = { at: Date.now(), stats: body.stats };
-        }
-        if (stmts.length) await env.DB.batch(stmts);
+        if (typeof body.catalog_hash === "string") stmts.push(setMeta(env.DB, "catalog_hash", body.catalog_hash));
+        if (body.stats) stmts.push(setMeta(env.DB, "stats", JSON.stringify(body.stats)));
+        await write(env.DB, stmts);
+        metaCache = null;
         skillsCache = null;
         return Response.json({
           ok: true,
@@ -565,7 +615,11 @@ export default {
         const { ids } = (await request.json()) as { ids?: number[] };
         const cleanIds = (ids ?? []).filter((n) => Number.isInteger(n) && n > 0);
         if (cleanIds.length) {
-          await env.DB.batch(cleanIds.map((id) => env.DB.prepare("UPDATE learning_events SET pulled = 1 WHERE id = ?").bind(id)));
+          // Deleted, not marked: the PC has them now, and here they would only pile up.
+          await write(env.DB, [
+            env.DB.prepare("DELETE FROM learning_events WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(cleanIds)),
+            env.DB.prepare("DELETE FROM learning_events WHERE pulled = 1"),
+          ]);
         }
         return Response.json({ ok: true, acked: cleanIds.length });
       }
@@ -636,15 +690,16 @@ export default {
       }
       if (name === "fs_list") {
         const p = String(args.path ?? "").trim();
+        const list = await getCachedSkills(env.DB);
         if (!p) {
-          const srcs = await env.DB.prepare("SELECT source, COUNT(*) AS n FROM skills GROUP BY source ORDER BY source").all<{ source: string; n: number }>();
-          const aasN = await env.DB.prepare("SELECT COUNT(*) AS n FROM aas_skills").first<{ n: number }>();
-          const lines = srcs.results.map((r) => `${r.source}: ${r.n} skills`);
-          lines.push(`aas: ${aasN?.n ?? 0} long-tail skills (use search_longtail)`);
+          const counts = new Map<string, number>();
+          for (const s of list) counts.set(s.source, (counts.get(s.source) ?? 0) + 1);
+          const lines = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([source, n]) => `${source}: ${n} skills`);
+          lines.push(`aas: ${(await getMeta(env.DB)).stats.aas} long-tail skills (use search_longtail)`);
           return jsonRpc(id, textResult(lines.join("\n")));
         }
-        const rows = await env.DB.prepare("SELECT slug FROM skills WHERE source = ? ORDER BY slug LIMIT 200").bind(p).all<{ slug: string }>();
-        return jsonRpc(id, textResult(rows.results.length ? rows.results.map((r) => r.slug).join("\n") : `No skills under "${p}".`));
+        const slugs = list.filter((s) => s.source === p).map((s) => s.slug).sort().slice(0, 200);
+        return jsonRpc(id, textResult(slugs.length ? slugs.join("\n") : `No skills under "${p}".`));
       }
       if (name === "lookup_ref") {
         const query = String(args.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
@@ -662,12 +717,13 @@ export default {
         return jsonRpc(id, textResult(hits.length ? hits.join("\n") : "No matches."));
       }
       if (name === "routing_stats") {
-        const stats = await getCachedStats(env.DB);
+        const { stats } = await getMeta(env.DB);
+        const written = await writtenToday(env.DB);
         const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM learning_events WHERE pulled = 0").first<{ n: number }>();
         return jsonRpc(
           id,
           textResult(
-            `Astral Router Cloud:\n- Primary skills: ${stats.skills}\n- AAS long-tail skills: ${stats.aas}\n- Pending cloud learning events: ${pend?.n ?? 0}`,
+            `Astral Router Cloud:\n- Primary skills: ${stats.skills}\n- AAS long-tail skills: ${stats.aas}\n- Pending cloud learning events: ${pend?.n ?? 0}\n- Database rows written today: ${written} of ${MAX_DAILY_WRITES}`,
           ),
         );
       }

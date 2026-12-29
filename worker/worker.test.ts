@@ -233,3 +233,63 @@ test("astral-router-worker D1 row-budget guard: zero UNINDEXED FTS5 deletes and 
   await worker.fetch(new Request(`${ORIGIN}/health`), env);
   expect(queries).toBe(afterCold); // Warm /health must execute 0 D1 queries
 });
+
+test("astral-router-worker: learned partners are offered, repeats are not noted twice, and the day's write limit holds", async () => {
+  const db = makeMemoryD1();
+  const env: Env = { DB: db, ROUTER_TOKEN: TOKEN, ROUTER_PUBLIC_HOST: HOST };
+  const headers = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json", Host: HOST };
+  const post = (path: string, body: object) => worker.fetch(new Request(`${ORIGIN}${path}`, { method: "POST", headers, body: JSON.stringify(body) }), env);
+  const get = async (path: string) => (await (await worker.fetch(new Request(`${ORIGIN}${path}`, { headers }), env)).json()) as any;
+  const tool = async (name: string, args: object) =>
+    ((await (await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).json()) as any).result.content[0].text as string;
+  const count = async () => (await db.prepare("SELECT COUNT(*) AS n FROM learning_events").first<{ n: number }>())!.n;
+  const skill = (slug: string, description: string) => ({ slug, source: "custom", description, lines: 3, preferred: 0, explicit: 0, content: `# ${slug}`, sha256: slug });
+
+  await post("/api/sync/upsert", { skills: [skill("zorb-widget", "Zorb widget assembly"), skill("harvest-marmalade", "Cook marmalade")], catalog_hash: "partners-1" });
+  await post("/api/sync/state", { partners: { "zorb-widget": ["harvest-marmalade", "not-there"] } });
+  expect((await get("/api/sync/state")).partners).toEqual({ "zorb-widget": ["harvest-marmalade", "not-there"] });
+
+  const routed = await tool("route_task", { task: "assemble the zorb widget" });
+  expect(routed).toContain("auto_loaded: zorb-widget");
+  expect(routed).toContain("## OFTEN USED TOGETHER WITH THESE (optional):\n- harvest-marmalade: Cook marmalade");
+  expect(routed).not.toContain("not-there");
+  await tool("route_task", { task: "assemble the zorb widget" });
+  await tool("read_skill", { path: "harvest-marmalade" });
+  await tool("read_skill", { path: "harvest-marmalade" });
+  expect(await count()).toBe(2); // one route and one read
+
+  const { events } = await get("/api/sync/events");
+  await post("/api/sync/events/ack", { ids: events.map((e: any) => e.id) });
+  expect(await count()).toBe(0); // taken events do not pile up
+
+  // At the limit nothing more is written, and routing and reading go on.
+  await db.prepare("UPDATE meta SET value = json_set(value, '$.rows', 30000) WHERE key = 'writes'").run();
+  expect((await post("/api/sync/upsert", { skills: [skill("late-one", "Late")] })).status).toBe(429);
+  expect(await tool("read_skill", { path: "late-one" })).toContain("not found");
+  expect(await tool("read_skill", { path: "zorb-widget" })).toContain("# zorb-widget");
+  expect(await count()).toBe(0);
+
+  // A new day starts again from nothing.
+  await db.prepare("UPDATE meta SET value = json_set(value, '$.day', '2000-01-01') WHERE key = 'writes'").run();
+  expect((await post("/api/sync/upsert", { skills: [skill("late-one", "Late")] })).status).toBe(200);
+  expect(JSON.parse((await db.prepare("SELECT value FROM meta WHERE key = 'writes'").first<{ value: string }>())!.value).rows).toBeLessThan(10);
+
+  // One request cannot carry the whole catalog past the check.
+  expect((await post("/api/sync/upsert", { skills: Array.from({ length: 51 }, (_, i) => skill(`s${i}`, "x")) })).status).toBe(413);
+});
+
+test("astral-router-worker: a database that refuses writes does not stop routing or reading", async () => {
+  const base = makeMemoryD1();
+  const env: Env = { DB: base, ROUTER_TOKEN: TOKEN, ROUTER_PUBLIC_HOST: HOST };
+  const headers = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json", Host: HOST };
+  const post = (path: string, body: object) => worker.fetch(new Request(`${ORIGIN}${path}`, { method: "POST", headers, body: JSON.stringify(body) }), env);
+  await post("/api/sync/upsert", {
+    skills: [{ slug: "quince-press", source: "custom", description: "Press quinces", lines: 1, preferred: 0, explicit: 0, content: "# Quince", sha256: "q" }],
+    catalog_hash: "refuses-1",
+  });
+  env.DB = { ...base, batch: async () => { throw new Error("D1_ERROR: exceeded the daily limit"); } };
+  for (const [name, args] of [["route_task", { task: "press a quince" }], ["read_skill", { path: "quince-press" }]] as const) {
+    const res = await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    expect(JSON.stringify(await res.json())).toContain("# Quince");
+  }
+});

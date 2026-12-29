@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { aas, readRef, readSkill, refs, skills } from "../src/catalog";
-import { recordRead, recordRoute } from "../src/learn";
+import { partners, recordRead, recordRoute } from "../src/learn";
 
 const REPO = resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);
@@ -27,6 +27,9 @@ function stripHeader(raw: string): string {
   const nl = raw.indexOf("\n");
   return raw.startsWith("<!-- SKILL_ROOT:") && nl >= 0 ? raw.slice(nl + 1) : raw;
 }
+
+/** The Worker wrote all it may today. */
+class DailyLimit extends Error {}
 
 async function main() {
   const envFile = loadEnv(join(REPO, ".env"));
@@ -55,9 +58,16 @@ async function main() {
       const { events = [] } = (await evResp.json()) as {
         events: Array<{ id: number; kind: string; project: string; words: string; skills: string; at: number }>;
       };
-      const ackIds: number[] = [];
-      for (const e of events) {
-        if (!DRY_RUN) {
+      // Taken off the Worker first: if that fails, noting them here now would count each one again at every sync.
+      if (!DRY_RUN && events.length) {
+        const ack = await fetch(`${baseUrl}/api/sync/events/ack`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ids: events.map((e) => e.id) }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!ack.ok) throw new Error(`ack HTTP ${ack.status}`);
+        for (const e of events) {
           const proj = e.project ? { slug: e.project, stack: [] } : undefined;
           if (e.kind === "route") {
             recordRoute(e.words ? e.words.split(" ") : [], proj, e.skills ? e.skills.split("\n") : [], "tool", e.at);
@@ -65,17 +75,8 @@ async function main() {
             recordRead(e.skills, proj, [], e.at);
           }
         }
-        ackIds.push(e.id);
       }
-      pulledCount = ackIds.length;
-      if (!DRY_RUN && ackIds.length) {
-        await fetch(`${baseUrl}/api/sync/events/ack`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ ids: ackIds }),
-          signal: AbortSignal.timeout(15_000),
-        });
-      }
+      pulledCount = events.length;
     }
   } catch (err) {
     console.error(`sync-cloud: pull events failed: ${(err as Error).message}`);
@@ -126,9 +127,20 @@ async function main() {
   );
   const stats = { skills: localSkills.length, aas: localAas.length, refs: localRefs.length };
 
+  // Skills opened together again and again, for the Worker to offer. Only their names, and only sent when they changed.
+  let tied: Record<string, string[]> | undefined;
+  try {
+    tied = Object.fromEntries([...partners()].map(([slug, others]) => [slug, others.slice(0, 3)] as const).sort(([a], [b]) => (a < b ? -1 : 1)));
+  } catch { /* no learning on this PC: the Worker keeps what it has */ }
+  const saveState = async (state: object) => {
+    const r = await fetch(`${baseUrl}/api/sync/state`, { method: "POST", headers, body: JSON.stringify(state), signal: AbortSignal.timeout(15_000) });
+    if (!r.ok) throw new Error(`state update HTTP ${r.status}: ${await r.text()}`);
+  };
+
   const stateResp = await fetch(`${baseUrl}/api/sync/state`, { headers, signal: AbortSignal.timeout(15_000) });
   if (stateResp.ok) {
-    const state = (await stateResp.json()) as { catalog_hash?: string };
+    const state = (await stateResp.json()) as { catalog_hash?: string; partners?: Record<string, string[]> };
+    if (!DRY_RUN && tied && state.partners && JSON.stringify(tied) !== JSON.stringify(state.partners)) await saveState({ partners: tied });
     if (state.catalog_hash === catalogHash) {
       console.log(JSON.stringify({
         ok: true,
@@ -158,6 +170,7 @@ async function main() {
   const refsToPush = localRefs.filter((r) => remote.refs[r.id] !== r.sha256);
   const aasToPush = localAas.filter((a) => remote.aas[a.id] !== a.sha256);
 
+  let paused = false;
   let pushedSkills = 0, pushedRefs = 0, pushedAas = 0;
   if (!DRY_RUN) {
     const pushBatch = async (payload: object) => {
@@ -167,34 +180,36 @@ async function main() {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(30_000),
       });
+      if (r.status === 429) throw new DailyLimit();
       if (!r.ok) throw new Error(`upsert HTTP ${r.status}: ${await r.text()}`);
     };
-    for (let i = 0; i < skillsToPush.length; i += 25) {
-      const batch = skillsToPush.slice(i, i + 25);
-      await pushBatch({ skills: batch });
-      pushedSkills += batch.length;
+    try {
+      for (let i = 0; i < skillsToPush.length; i += 25) {
+        const batch = skillsToPush.slice(i, i + 25);
+        await pushBatch({ skills: batch });
+        pushedSkills += batch.length;
+      }
+      for (const ref of refsToPush) {
+        await pushBatch({ refs: [ref] });
+        pushedRefs++;
+      }
+      for (let i = 0; i < aasToPush.length; i += 25) {
+        const batch = aasToPush.slice(i, i + 25);
+        await pushBatch({ aas: batch });
+        pushedAas += batch.length;
+      }
+      // Without the long tail its count is not known here, so the Worker keeps the one it has.
+      await saveState({ catalog_hash: catalogHash, ...(SKIP_AAS ? {} : { stats }) });
+    } catch (err) {
+      if (!(err instanceof DailyLimit)) throw err;
+      paused = true; // the hash is not saved, so the next run after 00:00 UTC sends the rest
     }
-    for (const ref of refsToPush) {
-      await pushBatch({ refs: [ref] });
-      pushedRefs++;
-    }
-    for (let i = 0; i < aasToPush.length; i += 25) {
-      const batch = aasToPush.slice(i, i + 25);
-      await pushBatch({ aas: batch });
-      pushedAas += batch.length;
-    }
-    const stateSave = await fetch(`${baseUrl}/api/sync/state`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ catalog_hash: catalogHash, stats }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!stateSave.ok) throw new Error(`state update HTTP ${stateSave.status}: ${await stateSave.text()}`);
   }
 
   console.log(JSON.stringify({
     ok: true,
     dry_run: DRY_RUN,
+    ...(paused ? { paused: "The Worker's daily write limit is reached. The rest goes after 00:00 UTC." } : {}),
     pulled_events: pulledCount,
     pending_push: { skills: skillsToPush.length, refs: refsToPush.length, aas: aasToPush.length },
     pushed: { skills: pushedSkills, refs: pushedRefs, aas: pushedAas },
