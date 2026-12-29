@@ -1,3 +1,4 @@
+# Cloudflare Builds copies this to wrangler.toml, fills the placeholders and deploys on every push to main that changes worker/.
 name = "astral-router-worker"
 account_id = "<YOUR_CLOUDFLARE_ACCOUNT_ID>"
 main = "src/index.ts"

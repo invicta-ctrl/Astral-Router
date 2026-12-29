@@ -1,0 +1,25 @@
+# Cloudflare deploys the Worker itself from every push to main that changes worker/.
+name: Test Astral Router Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "worker/**"
+      - ".github/workflows/test-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          no-cache: true
+      - run: bun test ./worker/worker.test.ts
