@@ -8,7 +8,7 @@
     "add": "bun run scripts/add.ts",
     "sync-tools": "bun run scripts/sync-tools.ts",
     "audit-routing": "bun run scripts/audit-routing.ts",
-    "test": "bun test ./server.test.ts ./oauth.test.ts ./webhook.test.ts ./src/catalog.test.ts ./src/memory/memory.test.ts ./src/local.test.ts ./src/learn.test.ts ./src/cortex-and-custom.test.ts ./src/sessions-and-routing.test.ts ./src/roles.test.ts",
+    "test": "bun test ./server.test.ts ./oauth.test.ts ./webhook.test.ts ./src/catalog.test.ts ./src/memory/memory.test.ts ./src/local.test.ts ./src/learn.test.ts ./src/cortex-and-custom.test.ts ./src/sessions-and-routing.test.ts ./src/roles.test.ts ./core-v2.test.ts",
     "test:tools": "bun test ./src/proxy/proxy.test.ts"
   },
   "dependencies": {

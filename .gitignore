@@ -6,6 +6,8 @@
 !/tsconfig.json
 !/server.ts
 !/server.test.ts
+!/core-v2.test.ts
+!/.env.example
 !/oauth.ts
 !/webhook.ts
 !/packs.json
@@ -31,6 +33,7 @@
 **/*.bak-*
 **/.env
 **/.env.*
+!**/.env.example
 **/cloudflared*.yml
 
 # Local Cloudflare Worker config with account/database IDs and custom domain

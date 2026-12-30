@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import type { Manager } from "../proxy/manager";
+import { scrubBusSecrets } from "../bus";
 import { registerProject } from "./projects";
 import { context, KINDS, LIMITS, NOTES_LABEL, remove, save, search } from "./store";
 
@@ -268,6 +269,125 @@ export function registerMemory(server: McpServer, manager?: Manager) {
       `#${m.id} [${m.scope} ${m.kind}] ${m.title} (updated ${new Date(m.updated_at).toISOString().slice(0, 10)})\n` +
       `${m.content}${m.tags ? `\ntags: ${m.tags}` : ""}`);
     return reply(`${NOTES_LABEL}:\n\n${notes.join("\n\n")}`);
+  });
+
+  server.registerTool("memory_checkpoint", {
+    description: "Real-time live capture for web/desktop chats: saves a compact structured checkpoint onto Cortex shelf='saved' (tag: layer:web-session) with deterministic deduplication and secret scrubbing. Never pollutes shelf='kept'.",
+    inputSchema: z.object({
+      session_id: z.string().min(1).max(160),
+      source_app: z.string().min(1).max(80),
+      project_slug: slug.optional(),
+      topic: z.string().min(1).max(200),
+      summary: z.string().min(1).max(4000),
+      decisions: z.array(z.string().max(400)).max(20).optional(),
+      open_items: z.array(z.string().max(400)).max(20).optional(),
+      artifact_refs: z.array(z.object({
+        location: z.string().min(1).max(400),
+        artifact_type: z.enum(["image", "map", "doc", "spec", "code", "other"]),
+        summary: z.string().min(1).max(400),
+        sha256: z.string().max(64).optional(),
+      })).max(20).optional(),
+    }),
+    annotations: write,
+  }, async (args) => {
+    const cleanTopic = scrubBusSecrets(args.topic.trim());
+    const cleanSummary = scrubBusSecrets(args.summary.trim());
+    const cleanDecisions = (args.decisions ?? []).map((d) => scrubBusSecrets(d.trim())).filter(Boolean);
+    const cleanOpen = (args.open_items ?? []).map((o) => scrubBusSecrets(o.trim())).filter(Boolean);
+    const parts = [
+      `# Checkpoint: ${cleanTopic}`,
+      cleanSummary,
+      ...(cleanDecisions.length ? [`Decisions:\n${cleanDecisions.map((d) => `- ${d}`).join("\n")}`] : []),
+      ...(cleanOpen.length ? [`Open Items:\n${cleanOpen.map((o) => `- ${o}`).join("\n")}`] : []),
+    ];
+    const body = parts.join("\n\n");
+    const turnHash = createHash("sha256").update(`${args.session_id}:${cleanTopic}:${body}`).digest("hex");
+    // Stable turn_index derived deterministically from topic so repeated checkpoints in the same chat dedupe cleanly.
+    const turnIndex = parseInt(createHash("sha256").update(cleanTopic.toLowerCase()).digest("hex").slice(0, 6), 16) % 100_000;
+    const nowIso = new Date().toISOString();
+
+    const ingestArgs = {
+      session_id: `web:${args.session_id}`,
+      source_app: args.source_app,
+      ...(args.project_slug ? { project_slug: args.project_slug } : {}),
+      turns: [
+        {
+          turn_index: turnIndex,
+          author_role: "ai" as const,
+          content: body,
+          occurred_at: nowIso,
+          tags: ["layer:web-session", `checkpoint:${turnHash.slice(0, 12)}`],
+        },
+      ],
+    };
+
+    const cortex = await callCortexTool(manager, "cortex_ingest_session", ingestArgs);
+    if (cortex.blocked) {
+      return { content: [{ type: "text" as const, text: `Cortex denied checkpoint (${cortex.error}): ${cortex.message}` }], isError: true };
+    }
+
+    let artifactsRegistered = 0;
+    for (const ref of args.artifact_refs ?? []) {
+      const aRes = await callCortexTool(manager, "artifact_register", {
+        project_slug: args.project_slug ?? "general",
+        artifact_type: ref.artifact_type,
+        location: ref.location,
+        summary: ref.summary,
+        ...(ref.sha256 ? { sha256: ref.sha256 } : {}),
+        source_app: args.source_app,
+      });
+      if (aRes.ok) artifactsRegistered++;
+    }
+
+    if (cortex.ok) {
+      return reply(JSON.stringify({
+        ok: true,
+        shelf: "saved",
+        layer: "layer:web-session",
+        session_id: `web:${args.session_id}`,
+        topic: cleanTopic,
+        artifacts_registered: artifactsRegistered,
+        cortex: cortex.parsed?.data ?? null,
+      }, null, 2));
+    }
+
+    if (cortexActive(manager)) {
+      return {
+        content: [{ type: "text" as const, text: "Cortex unavailable: checkpoint not saved (fail-closed)." }],
+        isError: true,
+      };
+    }
+
+    const saved = save({
+      scope: args.project_slug ? "project" : "global",
+      project_slug: args.project_slug,
+      kind: "fact",
+      title: `[Checkpoint] ${cleanTopic}`.slice(0, LIMITS.title),
+      content: body.slice(0, LIMITS.content),
+      tags: ["layer:web-session"],
+      source: "mcp",
+    });
+    return reply(JSON.stringify({ ok: true, fallback_id: saved.id, shelf: "saved", layer: "layer:web-session" }, null, 2));
+  });
+
+  server.registerTool("artifact_register", {
+    description: "Register a compact (<1 KB) artifact pointer card onto Cortex shelf='saved' (tag: layer:artifact). Deduplicates by sha256 or location; never stores binary blobs.",
+    inputSchema: z.object({
+      project_slug: slug,
+      artifact_type: z.enum(["image", "map", "doc", "spec", "code", "other"]),
+      location: z.string().min(1).max(400),
+      summary: z.string().min(1).max(500),
+      sha256: z.string().max(64).optional(),
+      meta: z.record(z.string(), z.unknown()).optional(),
+    }),
+    annotations: write,
+  }, async (args) => {
+    const res = await callCortexTool(manager, "artifact_register", { ...args, source_app: "astral-router" });
+    if (res.blocked) {
+      return { content: [{ type: "text" as const, text: `Cortex denied artifact_register (${res.error}): ${res.message}` }], isError: true };
+    }
+    if (res.ok && res.text) return reply(res.text);
+    return { content: [{ type: "text" as const, text: "Cortex unavailable: artifact_register failed." }], isError: true };
   });
 
   server.registerTool("memory_delete", {

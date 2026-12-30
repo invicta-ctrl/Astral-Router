@@ -68,14 +68,17 @@ async function run() {
   const { registerProject } = await import("./memory/projects");
   const { cortexSessionContextReadOnly } = await import("./memory/cortex-readonly");
   const { readHandoffSummary } = await import("./memory/handoff-readonly");
+  const { countBusUnread } = await import("./bus");
   let slug: string | undefined;
   try { slug = registerProject(cwd)?.slug; } catch { /* ignore */ }
   const cortexCtx = cortexSessionContextReadOnly(slug);
   if (cortexCtx.blocked) return "";
   const handoff = slug ? readHandoffSummary(slug) : null;
-  if (cortexCtx.available && cortexCtx.summary) return [handoff, cortexCtx.summary].filter(Boolean).join("\n");
+  const unread = countBusUnread(slug);
+  const busLine = unread > 0 ? `Astral Bus: bus_unread=${unread} (call agent_inbox)`.slice(0, 80) : null;
+  if (cortexCtx.available && cortexCtx.summary) return [handoff, busLine, cortexCtx.summary].filter(Boolean).join("\n");
   const { context } = await import("./memory/store");
-  return [handoff, context(cwd)].filter(Boolean).join("\n");
+  return [handoff, busLine, context(cwd)].filter(Boolean).join("\n");
 }
 
 let output = "";

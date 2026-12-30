@@ -23323,6 +23323,56 @@
      "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
+   },
+   {
+    "name": "artifact_register",
+    "description": "Register a compact (<1 KB) artifact pointer card onto shelf='saved' (tag: layer:artifact). Deduplicates by sha256 or location; never stores binary blobs.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "project_slug": {
+       "type": "string",
+       "minLength": 1
+      },
+      "artifact_type": {
+       "type": "string",
+       "enum": [
+        "image",
+        "map",
+        "doc",
+        "spec",
+        "code",
+        "other"
+       ]
+      },
+      "location": {
+       "type": "string",
+       "minLength": 1
+      },
+      "summary": {
+       "type": "string",
+       "minLength": 1
+      },
+      "sha256": {
+       "type": "string"
+      },
+      "meta": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "source_app": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "project_slug",
+      "artifact_type",
+      "location",
+      "summary"
+     ],
+     "additionalProperties": false,
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    }
    }
   ]
  }

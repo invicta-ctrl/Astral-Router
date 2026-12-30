@@ -3,6 +3,7 @@ import { aas, readSkill, refresh, searchLongtail, type Skill, skills, version, w
 import { loadPacks, type ServerConfig } from "./packs";
 import { readManifest, type Manifest } from "./proxy/register";
 import { CONFLICT_GROUPS, SUBAGENT_ROLES, SYNERGIES, TRIGGER_BOOSTS } from "./synergies";
+import { readToolFriction } from "./learn";
 
 // What people ask for, in their own words, and the skills for it, best first. A hint is for what no description says
 // ("it does nothing when I press it"): what a skill's own name and description cover needs none.
@@ -84,6 +85,19 @@ const CATEGORIES: [RegExp, string][] = [
   [/save (this|research|memory|note)|research.{0,24}save|remember|recall|personal context|past chats?|previous (chat|session|conversation)|astral[- ]?cortex|folio|engram/, "memory"],
 ];
 const CODING_FALLBACK_RE = /implement|coding|\bcode\b|script|function|module|class|\bcli\b|endpoint|feature|widen|improve|optimi[sz]|automate|hook|daemon|skill|\btauri\b|three\.?js|\bwebgl\b|cloudflare|durable objects?|\bworkers?\b/;
+
+const MATH_DOMAIN_RE = /\bequations?\b|\bformulas?\b|\bcalculat(e|ion)\b|\bunit conver|\bdimensional|\bmath\b|\bverify[_ ]?math\b|\btrigonometr|\bbeam\b|\bstress\b|\bstrain\b|\bmoment\b|\bkn\b|\bmpa\b|\bpsi\b|\bksi\b|\bsqrt\b|\bsin\s*\(|\bcos\s*\(|\blog10\b|\btolerance\b|numerical verif/i;
+
+export function detectDomainTools(task: string): Array<{ tool: string; reason: string }> {
+  const hints: Array<{ tool: string; reason: string }> = [];
+  if (MATH_DOMAIN_RE.test(task)) {
+    hints.push({
+      tool: "verify_math",
+      reason: "Deterministic equation, multi-step formula, and SI/US engineering unit verification (zero LLM, zero eval).",
+    });
+  }
+  return hints;
+}
 
 const DELEGATE_RE = /\bsubagents?\b|parallel agents?|delegate|orchestrat|multi[- ]?agent|team of agents|wave/i;
 
@@ -592,16 +606,26 @@ export function routeText(task: string, options: RouteOptions = {}) {
       ).join("\n"),
     );
   }
+  const friction = readToolFriction();
   for (const m of mcpMatches) {
     const toolHint = m.tools.length
       ? `tool: "${m.tools.join('" | "')}"`
       : `tool: "<tool_name>" (see list_bundled_tools(server: "${m.server}"))`;
     const heading = m.server === "astral-bridge" ? `Bridge route (${m.server}):` : `MCP route (${m.server}):`;
+    const noisy = m.tools
+      .map((t) => ({ name: t, errors: friction.get(t.toLowerCase()) ?? 0 }))
+      .filter((x) => x.errors >= 5);
+    const frictionNote = noisy.length
+      ? `\n  Friction note: elevated recent errors on ${noisy.map((x) => `${x.name} (${x.errors})`).join(", ")} — double-check inputs.`
+      : "";
     blocks.push(
       `${heading}\n` +
       `  ${m.description || "Bundled MCP server."}\n` +
-      `  Use call_bundled_tool(server: "${m.server}", ${toolHint}, args: ...) directly.`,
+      `  Use call_bundled_tool(server: "${m.server}", ${toolHint}, args: ...) directly.${frictionNote}`,
     );
+  }
+  for (const dt of detectDomainTools(task)) {
+    blocks.push(`Built-in tool (${dt.tool}): ${dt.reason}`);
   }
   if (also.length) blocks.push(`Also available: ${also.map((s) => s.slug).join(", ")}`);
   return blocks.join("\n\n");

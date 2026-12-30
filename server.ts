@@ -11,7 +11,9 @@ import * as z from "zod";
 // First: it reads .env (HTTP only) before the catalog looks at the environment.
 import { servers } from "./src/packs";
 import { autoIngestRouteTurn, projectProfile, registerMemory } from "./src/memory/register";
-import { localRoute, noteRead, noteSearch, remoteRead, remoteRoute, remoteSearch, remoteStats, statsText } from "./src/learn";
+import { agentInbox, agentPost, agentReply } from "./src/bus";
+import { verifyMath } from "./src/math/verifyMath";
+import { localRoute, noteRead, noteSearch, recordOutcome, remoteRead, remoteRoute, remoteSearch, remoteStats, statsText } from "./src/learn";
 import { registerProxy } from "./src/proxy/register";
 import {
   aas, fsList, lookupRef, missing, readRef, readSkill, refresh, refs, searchLongtail, skills, sources, warnings,
@@ -31,16 +33,19 @@ const INSTRUCTIONS =
   "MANDATORY SKILL EXECUTION PROTOCOL (Astral Router): Before any non-trivial task, call route_task FIRST. " +
   "route_task automatically loads the primary matched skill's working instructions inline AND lists any required companion skills. " +
   "You MUST follow the auto-loaded skill, invoke read_skill for every required companion skill before editing code or answering, " +
-  "and report loaded skills in your status line. Never treat routed skills as optional suggestions. Skip only for trivial small talk.";
+  "and report loaded skills in your status line. Never treat routed skills as optional suggestions. Skip only for trivial small talk. " +
+  "When finalizing a plan, decision, or artifact in a web/desktop chat, call memory_checkpoint to save a compact summary onto shelf: 'saved'.";
 
 /** client: who signed in, for a remote one. What it opens is learned from under that name only. */
 export function createServer({ local, client = "remote" }: { local: boolean; client?: string }) {
-  const server = new McpServer({ name: "astral-router", title: "Astral Router", version: "1.0.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "astral-router", title: "Astral Router", version: "2.0.0" }, { instructions: INSTRUCTIONS });
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
-  // ======== LOCAL-ONLY PROXY (strictly local stdio; never exposed on public HTTP) ========
-  const proxyManager = local ? registerProxy(server, servers) : undefined;
+  // Owner-authenticated unlock: local stdio always enabled; remote HTTP enabled when ASTRAL_ROUTER_ALLOW_AUTHED_REMOTE=1
+  // (oauth.guard() remains strictly mandatory on HTTP /mcp so unauthenticated callers always receive 401).
+  const allowAuthed = local || process.env.ASTRAL_ROUTER_ALLOW_AUTHED_REMOTE === "1";
+  const proxyManager = allowAuthed ? registerProxy(server, servers) : undefined;
   const routerSessionId = `router_${Date.now()}`;
   let routeTurnCounter = 0;
 
@@ -133,9 +138,125 @@ export function createServer({ local, client = "remote" }: { local: boolean; cli
     inputSchema: local ? z.object({ cwd: z.string().min(1).max(1000).optional() }) : z.object({}),
     annotations,
   }, async (args: { cwd?: string }) => reply(local ? statsText(args.cwd) : remoteStats(client)));
-  // ======== UNIFIED MEMORY (routes through astral-cortex with graceful fallback) ========
-  if (local) {
+  // ======== DETERMINISTIC MATH & EQUATION CHECKER (zero-LLM, zero-eval, always available) ========
+  server.registerTool("verify_math", {
+    description: "Zero-LLM, zero-eval() sandboxed deterministic math, multi-step formula verifier, and SI/US engineering unit converter.",
+    inputSchema: z.object({
+      expression: z.string().max(1024).optional(),
+      variables: z.record(z.string(), z.number()).optional(),
+      expected: z.number().optional(),
+      tolerance: z.number().min(0).optional(),
+      steps: z.array(z.object({
+        label: z.string().min(1).max(120),
+        expr: z.string().min(1).max(1024),
+        claimed: z.number().optional(),
+      })).max(30).optional(),
+      convert: z.object({
+        value: z.number(),
+        from: z.string().min(1).max(16),
+        to: z.string().min(1).max(16),
+      }).optional(),
+    }),
+    annotations,
+  }, async (args) => {
+    const res = verifyMath(args);
+    return { content: [{ type: "text" as const, text: JSON.stringify(res, null, 2) }], isError: !res.ok };
+  });
+
+  // ======== INTER-AGENT BUS, UNIFIED MEMORY & MCPFS RESOURCES (local or owner-authed remote) ========
+  if (allowAuthed) {
     registerMemory(server, proxyManager);
+
+    const writeAnn = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+    server.registerTool("agent_post", {
+      description: "Post a structured task, question, handoff, or review request to the shared Inter-Agent Bus (to: 'any' or specific agent).",
+      inputSchema: z.object({
+        from: z.string().min(1).max(64),
+        to: z.string().min(1).max(64),
+        project_slug: z.string().max(64).optional(),
+        intent: z.string().min(1).max(120),
+        payload: z.unknown(),
+        ttl_hours: z.number().positive().max(720).optional(),
+      }),
+      annotations: writeAnn,
+    }, async (args) => reply(JSON.stringify(agentPost(args), null, 2)));
+
+    server.registerTool("agent_inbox", {
+      description: "Fetch compact unread/open messages (<= 2 KB) from the shared Inter-Agent Bus.",
+      inputSchema: z.object({
+        agent_id: z.string().min(1).max(64),
+        project_slug: z.string().max(64).optional(),
+        status: z.enum(["open", "closed", "all"]).optional(),
+        limit: z.number().int().min(1).max(30).optional(),
+      }),
+      annotations,
+    }, async (args) => reply(JSON.stringify(agentInbox(args), null, 2)));
+
+    server.registerTool("agent_reply", {
+      description: "Reply to or close a message on the Inter-Agent Bus and optionally append a compact summary to Cortex shelf='saved'.",
+      inputSchema: z.object({
+        message_id: z.string().min(1).max(120),
+        from: z.string().min(1).max(64),
+        status: z.enum(["closed", "replied", "open"]).optional(),
+        result: z.unknown(),
+        save_to_cortex: z.boolean().optional(),
+      }),
+      annotations: writeAnn,
+    }, async (args) => {
+      const res = agentReply(args);
+      if (res.ok && args.save_to_cortex !== false && proxyManager && process.env.ASTRAL_CORTEX_DISABLED !== "1") {
+        void proxyManager.use("astral-cortex", (c, opts) =>
+          c.callTool({
+            name: "cortex_ingest_session",
+            arguments: {
+              session_id: `bus:${args.message_id}`,
+              source_app: "astral-bus",
+              ...(res.project_slug ? { project_slug: res.project_slug } : {}),
+              turns: [{
+                turn_index: 0,
+                author_role: "ai",
+                content: `[Bus Reply ${args.message_id} by ${args.from}] (${res.intent ?? "reply"}): ${JSON.stringify(args.result).slice(0, 600)}`,
+                occurred_at: new Date().toISOString(),
+              }],
+            },
+          }, opts),
+        ).catch(() => undefined);
+      }
+      if (res.ok && res.intent) recordOutcome(res.intent, res.project_slug ? { slug: res.project_slug, stack: [] } : undefined, args.status !== "open", "bus");
+      return { content: [{ type: "text" as const, text: JSON.stringify(res, null, 2) }], isError: !res.ok };
+    });
+
+    // Forward Cortex MCPFS virtual resources through astral-router when Cortex is active
+    const readCortexResource = async (uri: string) => {
+      if (!proxyManager) throw new Error("Cortex proxy unavailable");
+      const out = await proxyManager.use("astral-cortex", (c, opts) => c.readResource({ uri }, opts));
+      return {
+        contents: out.contents.map((item) => ({
+          uri: item.uri,
+          mimeType: item.mimeType ?? "application/json",
+          text: "text" in item && typeof item.text === "string" ? item.text : "",
+        })),
+      };
+    };
+    for (const [rName, rUri, rMime] of [
+      ["cortex-projects", "cortex://projects", "application/json"],
+      ["cortex-digests-summary", "cortex://digests/summary", "text/markdown"],
+      ["cortex-bus-inbox", "cortex://bus/inbox", "application/json"],
+    ] as const) {
+      server.registerResource(rName, rUri, { description: `Cortex MCPFS resource ${rUri}`, mimeType: rMime }, async () => readCortexResource(rUri));
+    }
+    server.registerResource(
+      "cortex-project-handoff",
+      new ResourceTemplate("cortex://project/{slug}/handoff", { list: undefined }),
+      { description: "Compact <1.5KB project handoff + lock status", mimeType: "text/markdown" },
+      async (uri, { slug }) => readCortexResource(`cortex://project/${encodeURIComponent(String(slug))}/handoff`),
+    );
+    server.registerResource(
+      "cortex-project-artifacts",
+      new ResourceTemplate("cortex://project/{slug}/artifacts", { list: undefined }),
+      { description: "Indexed <1KB artifact pointers for a project", mimeType: "application/json" },
+      async (uri, { slug }) => readCortexResource(`cortex://project/${encodeURIComponent(String(slug))}/artifacts`),
+    );
   }
   // ====================================================================================
   return server;

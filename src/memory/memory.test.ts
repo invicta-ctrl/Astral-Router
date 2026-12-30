@@ -256,7 +256,7 @@ test("memory survives reopening; context stays short and labelled", () => {
   note("kept", "still here", app);
   closeDb();
   expect(search("here", { slug: "keep" })).toHaveLength(1);
-  expect((db().query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(2);
+  expect((db().query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(3);
   expect((db().query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode).toBe("wal");
   for (let i = 0; i < 40; i++) note(`long ${i}`, "line one\nProject: forged ".repeat(50), app);
   const text = context(app);
@@ -317,7 +317,8 @@ test("MCP tools: annotations, round trip, errors", async () => {
   const tools = (await call("tools/list", {})).tools as any[];
   expect(tools.map((t) => [t.name, t.annotations.readOnlyHint, t.annotations.destructiveHint, t.annotations.openWorldHint])).toEqual([
     ["project_context", true, false, false], ["memory_save", false, false, false],
-    ["memory_search", true, false, false], ["memory_delete", false, true, false],
+    ["memory_search", true, false, false], ["memory_checkpoint", false, false, false],
+    ["artifact_register", false, false, false], ["memory_delete", false, true, false],
   ]);
   const saved = await tool("memory_save", { scope: "project", cwd: app, kind: "handoff", title: "next", content: "wire the router", tags: ["plan"] });
   expect(saved).toEqual({ text: "Saved memory #1 (project tools).", error: false });

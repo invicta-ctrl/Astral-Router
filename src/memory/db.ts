@@ -50,6 +50,18 @@ export const MIGRATIONS = [`
     at INTEGER NOT NULL
   );
   CREATE INDEX events_at ON events (at);
+`, `
+  -- outcome-weighted feedback for routing (src/learn.ts).
+  CREATE TABLE outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    stack TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+    via TEXT NOT NULL DEFAULT 'tool',
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX outcomes_at ON outcomes (at);
 `];
 
 const open = new Map<string, Database>();

@@ -1,6 +1,6 @@
 // Three tools in front of every child server. For local stdio clients only: call_bundled_tool drives
 // programs on this PC, so it must never be registered on the internet-facing HTTP server.
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
@@ -12,12 +12,24 @@ export type ManifestTool = {
 export type Manifest = Record<string, { server: string; version: string; tools: ManifestTool[] }>;
 export const MANIFEST = join(import.meta.dir, "..", "..", "tool-manifest.json");
 
-/** Read on every use, so a re-sync needs no restart. */
+const manifestCache = new Map<string, { mtimeMs: number; size: number; data: Manifest }>();
+
+/** Cached in memory by file mtime+size so unchanged reads do zero JSON.parse while re-syncs reload immediately. */
 export function readManifest(file = MANIFEST): Manifest {
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as Manifest;
+    const st = statSync(file);
+    const cached = manifestCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.data;
+    }
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Manifest;
+    manifestCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, data: parsed });
+    return parsed;
   } catch (error) {
-    if ((error as { code?: string }).code === "ENOENT") return {};
+    if ((error as { code?: string }).code === "ENOENT") {
+      manifestCache.delete(file);
+      return {};
+    }
     throw new Error(`Cannot read ${file}; run: bun scripts/sync-tools.ts`);
   }
 }

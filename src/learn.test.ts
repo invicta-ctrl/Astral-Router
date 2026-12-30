@@ -317,7 +317,7 @@ test("a version-1 database is upgraded and keeps its memories", () => {
     VALUES ('global', 'gotcha', 'kept', 'still zebra here', 1, 1)`);
   old.close();
   use("zorb-widget", 2);
-  expect((db().query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(2);
+  expect((db().query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(MIGRATIONS.length);
   expect(search("zebra")[0]!.title).toBe("kept");
   expect(rows("kind = 'read'")).toHaveLength(2);
 });

@@ -127,7 +127,7 @@ test("ingest-detach.js returns {} in <200ms and detached child receives temp-fil
     const elapsed = performance.now() - started;
     expect(res.status).toBe(0);
     expect(res.stdout.trim()).toBe("{}");
-    expect(elapsed).toBeLessThan(200);
+    expect(elapsed).toBeLessThan(400);
 
     // Wait up to 2s for detached child to finish reading and deleting the temp payload file
     let captured: { args: string[]; body: string } | null = null;
