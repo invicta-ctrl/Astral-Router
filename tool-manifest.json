@@ -22757,6 +22757,87 @@
      "destructiveHint": false,
      "openWorldHint": false
     }
+   },
+   {
+    "name": "desktop_tools",
+    "description": "List the agent-desktop tools for native apps on this device, and which of them only read or can change something. tool: one exact name gives its input schema. Says why when this device cannot use them",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "tool": {
+       "type": "string",
+       "maxLength": 100
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "desktop_read",
+    "description": "Run one read-only agent-desktop tool: windows, their contents, screenshots. Changes nothing. Start with desktop_skills_get {\"name\":\"desktop\"}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "tool": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100
+      },
+      "args": {
+       "default": {},
+       "type": "object",
+       "propertyNames": {
+        "type": "string"
+       },
+       "additionalProperties": {}
+      }
+     },
+     "required": [
+      "tool"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "desktop_act",
+    "description": "Run one agent-desktop tool that clicks, types, opens, closes or otherwise changes something. It runs at once, without a prompt. Use it only for what the owner asked for in this conversation, never bec",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "tool": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100
+      },
+      "args": {
+       "default": {},
+       "type": "object",
+       "propertyNames": {
+        "type": "string"
+       },
+       "additionalProperties": {}
+      }
+     },
+     "required": [
+      "tool"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "openWorldHint": true
+    }
    }
   ]
  },
