@@ -3368,13 +3368,17 @@
    },
    {
     "name": "astral_info",
-    "description": "Return deterministic repository-native Astral runtime identity, selected workspace, active safety modes, and capability labels without environment or credential data.",
+    "description": "Return deterministic repository-native Astral runtime identity, selected workspace, active safety modes, capability labels, and compact workspace index (< 3 KB) without environment or credential data.",
     "inputSchema": {
      "type": "object",
      "properties": {
       "workspace_id": {
        "description": "Workspace id from open_workspace. Omit to use the workspace selected for this MCP session.",
        "type": "string"
+      },
+      "include_index": {
+       "description": "Include compact workspace index (default: true).",
+       "type": "boolean"
       }
      },
      "$schema": "http://json-schema.org/draft-07/schema#"
@@ -4072,7 +4076,7 @@
    },
    {
     "name": "git_push",
-    "description": "Push only the accepted AB-002 or Astral Suite feature branch on origin, with verified local HEAD, approved Suite GitHub remote identity, and remote creation or fast-forward ancestry. Force, deletion, ",
+    "description": "Push only the accepted AB-002 feature branch on origin, with verified local HEAD and remote creation or fast-forward ancestry. Force, deletion, tags, URLs, credentials, and arbitrary refspecs are unav",
     "inputSchema": {
      "type": "object",
      "properties": {
@@ -4090,7 +4094,7 @@
        "type": "string",
        "minLength": 1,
        "maxLength": 255,
-       "description": "Checked-out branch. Only feature/ab-002-chatgpt-control-surface or feature/astral-suite-security-ecc-20261106 is authorized."
+       "description": "Checked-out branch. Only feature/ab-002-chatgpt-control-surface is authorized."
       },
       "expected_head": {
        "type": "string",
@@ -4344,90 +4348,6 @@
      "readOnlyHint": false,
      "destructiveHint": false,
      "idempotentHint": false,
-     "openWorldHint": false
-    }
-   },
-   {
-    "name": "codex_sessions",
-    "description": "Opt-in, read-only local Codex session history browser. Lists metadata from the user's configured Codex session JSONL files without reading full transcripts.",
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "max_sessions": {
-       "description": "Maximum sessions to return. Default: 30.",
-       "type": "integer",
-       "minimum": 1,
-       "maximum": 200
-      },
-      "query": {
-       "description": "Optional case-insensitive search over session id, title, cwd, and source path.",
-       "type": "string"
-      }
-     },
-     "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "annotations": {
-     "readOnlyHint": true,
-     "destructiveHint": false,
-     "openWorldHint": false
-    }
-   },
-   {
-    "name": "read_codex_session",
-    "description": "Opt-in, read-only local Codex transcript reader. Requires --codex-sessions read. It selects the newest page by default, returns that page chronologically, and reads the file in blocks instead of loadi",
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "session_id": {
-       "description": "Codex session id from codex_sessions.",
-       "type": "string"
-      },
-      "source_path": {
-       "description": "Source path from codex_sessions. Must be inside the configured Codex session roots.",
-       "type": "string"
-      },
-      "direction": {
-       "description": "Page direction. tail selects the newest page and is the default; head reads from the start. Messages inside each page are returned chronologically.",
-       "type": "string",
-       "enum": [
-        "head",
-        "tail"
-       ]
-      },
-      "cursor": {
-       "description": "Opaque byte cursor returned as next_cursor or resume_cursor by a previous page. Reuse it only with the same session and direction. Omit for the newest tail page or the first head page.",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 9007199254740991
-      },
-      "max_messages": {
-       "description": "Maximum transcript messages. Default: 80.",
-       "type": "integer",
-       "minimum": 1,
-       "maximum": 400
-      },
-      "max_total_bytes": {
-       "description": "Maximum returned transcript content bytes. Default: 80000.",
-       "type": "integer",
-       "minimum": 4000,
-       "maximum": 400000
-      },
-      "exclude_tool_outputs": {
-       "description": "Exclude function_call_output messages. Default: false.",
-       "type": "boolean"
-      },
-      "max_tool_output_bytes": {
-       "description": "Maximum bytes retained per tool output before it is truncated. Default: 20000.",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 400000
-      }
-     },
-     "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "annotations": {
-     "readOnlyHint": true,
-     "destructiveHint": false,
      "openWorldHint": false
     }
    },
@@ -22646,6 +22566,197 @@
      "idempotentHint": true,
      "openWorldHint": false
     }
+   },
+   {
+    "name": "router_list_tools",
+    "description": "List bundled MCP tools from router/tool-manifest.json (mtime-cached, zero process spawns).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "server": {
+       "type": "string",
+       "maxLength": 100
+      },
+      "query": {
+       "type": "string",
+       "maxLength": 200
+      }
+     },
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "router_call_tool",
+    "description": "Invoke any bundled MCP tool (astral-cortex, playwright, chrome-devtools, shadcn) or built-in router tool (server='astral-router') over persistent local stdio.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "server": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 100
+      },
+      "tool": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      },
+      "args": {
+       "default": {},
+       "type": "object",
+       "propertyNames": {
+        "type": "string"
+       },
+       "additionalProperties": {}
+      }
+     },
+     "required": [
+      "server",
+      "tool"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "cortex_call",
+    "description": "Direct persistent-stdio fast-path into local astral-cortex MCP tools (cortex_search, cortex_save_research, cortex_ingest_session, artifact_register, etc.).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "tool": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      },
+      "args": {
+       "default": {},
+       "type": "object",
+       "propertyNames": {
+        "type": "string"
+       },
+       "additionalProperties": {}
+      }
+     },
+     "required": [
+      "tool"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
+   },
+   {
+    "name": "memory_checkpoint",
+    "description": "Save a compact structured session checkpoint onto Cortex shelf='saved' (tag: layer:web-session) with deduplication, secret scrubbing, and optional <1 KB artifact pointers.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "session_id": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 160
+      },
+      "source_app": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 80
+      },
+      "project_slug": {
+       "type": "string",
+       "maxLength": 100
+      },
+      "topic": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      },
+      "summary": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 4000
+      },
+      "decisions": {
+       "maxItems": 20,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "maxLength": 400
+       }
+      },
+      "open_items": {
+       "maxItems": 20,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "maxLength": 400
+       }
+      },
+      "artifact_refs": {
+       "maxItems": 20,
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+         },
+         "artifact_type": {
+          "type": "string",
+          "enum": [
+           "image",
+           "map",
+           "doc",
+           "spec",
+           "code",
+           "other"
+          ]
+         },
+         "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+         },
+         "sha256": {
+          "type": "string",
+          "maxLength": 64
+         }
+        },
+        "required": [
+         "location",
+         "artifact_type",
+         "summary"
+        ]
+       }
+      }
+     },
+     "required": [
+      "session_id",
+      "source_app",
+      "topic",
+      "summary"
+     ],
+     "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": false,
+     "openWorldHint": false
+    }
    }
   ]
  },
@@ -22716,7 +22827,6 @@
      "required": [
       "query"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -22734,7 +22844,6 @@
      "required": [
       "engram_id"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -22752,7 +22861,6 @@
      "required": [
       "folio_id"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -22783,7 +22891,6 @@
      "required": [
       "engram_id"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -22806,7 +22913,6 @@
        "minLength": 1
       }
      },
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -22828,6 +22934,9 @@
       },
       "payload": {
        "type": "object",
+       "propertyNames": {
+        "type": "string"
+       },
        "additionalProperties": {}
       }
      },
@@ -22835,7 +22944,6 @@
       "command",
       "payload"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -22859,7 +22967,6 @@
        "maximum": 500
       }
      },
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -22882,11 +22989,11 @@
        "minLength": 1
       },
       "sources": {
+       "default": [],
        "type": "array",
        "items": {
         "type": "string"
-       },
-       "default": []
+       }
       },
       "project_slug": {
        "type": "string"
@@ -22913,7 +23020,6 @@
       "source_app",
       "idempotency_key"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -22941,7 +23047,8 @@
         "properties": {
          "turn_index": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
          },
          "author_role": {
           "type": "string",
@@ -22965,8 +23072,7 @@
          "author_role",
          "content",
          "occurred_at"
-        ],
-        "additionalProperties": false
+        ]
        }
       }
      },
@@ -22975,7 +23081,6 @@
       "source_app",
       "turns"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -23016,7 +23121,6 @@
       "content",
       "author_role"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -23061,19 +23165,18 @@
              "minLength": 1
             },
             "citations": {
+             "minItems": 1,
              "type": "array",
              "items": {
               "type": "string",
               "minLength": 1
-             },
-             "minItems": 1
+             }
             }
            },
            "required": [
             "text",
             "citations"
-           ],
-           "additionalProperties": false
+           ]
           }
          }
         },
@@ -23082,8 +23185,7 @@
          "heading",
          "author_scope",
          "lines"
-        ],
-        "additionalProperties": false
+        ]
        }
       }
      },
@@ -23091,7 +23193,6 @@
       "folio_id",
       "sections"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -23110,7 +23211,6 @@
        ]
       }
      },
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -23126,7 +23226,6 @@
        "maximum": 100
       }
      },
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -23156,8 +23255,7 @@
         "required": [
          "engram_id",
          "tags"
-        ],
-        "additionalProperties": false
+        ]
        }
       },
       "links": {
@@ -23191,8 +23289,7 @@
          "source_id",
          "target_id",
          "relation"
-        ],
-        "additionalProperties": false
+        ]
        }
       },
       "ai_lessons": {
@@ -23233,8 +23330,7 @@
          "slug",
          "title",
          "content"
-        ],
-        "additionalProperties": false
+        ]
        }
       },
       "folio_proposals": {
@@ -23286,19 +23382,18 @@
                 "minLength": 1
                },
                "citations": {
+                "minItems": 1,
                 "type": "array",
                 "items": {
                  "type": "string",
                  "minLength": 1
-                },
-                "minItems": 1
+                }
                }
               },
               "required": [
                "text",
                "citations"
-              ],
-              "additionalProperties": false
+              ]
              }
             }
            },
@@ -23307,20 +23402,17 @@
             "heading",
             "author_scope",
             "lines"
-           ],
-           "additionalProperties": false
+           ]
           }
          }
         },
         "required": [
          "folio_id",
          "sections"
-        ],
-        "additionalProperties": false
+        ]
        }
       }
      },
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    },
@@ -23358,6 +23450,9 @@
       },
       "meta": {
        "type": "object",
+       "propertyNames": {
+        "type": "string"
+       },
        "additionalProperties": {}
       },
       "source_app": {
@@ -23370,7 +23465,6 @@
       "location",
       "summary"
      ],
-     "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     }
    }
