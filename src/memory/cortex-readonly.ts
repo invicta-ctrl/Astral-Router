@@ -20,17 +20,23 @@ export function resolveCortexDbPath(): string | null {
   const localAppData = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
   const defaultDb = join(localAppData, "Astral", "Cortex", "index", "cortex.sqlite");
 
-  // Resolve configured home from ASTRAL_CORTEX_HOME or cortex-settings.json (same hash scheme as cortex/src/config.ts)
-  let homeDir = process.env.ASTRAL_CORTEX_HOME || "";
-  if (!homeDir) {
-    const settingsFile = join(localAppData, "Astral", "cortex-settings.json");
-    if (existsSync(settingsFile)) {
-      try {
-        const parsed = JSON.parse(readFileSync(settingsFile, "utf8")) as { home?: string };
-        if (typeof parsed.home === "string" && parsed.home.trim()) homeDir = parsed.home.trim();
-      } catch {
-        // ignore
-      }
+  // Explicit ASTRAL_CORTEX_HOME is strictly isolated: never fall back to the default live DB.
+  const explicitHome = (process.env.ASTRAL_CORTEX_HOME || "").trim();
+  if (explicitHome) {
+    const key = createHash("sha256").update(resolve(explicitHome).toLowerCase()).digest("hex").slice(0, 16);
+    const hashedDb = join(localAppData, "Astral", "Cortex", "index", key, "cortex.sqlite");
+    return existsSync(hashedDb) ? hashedDb : null;
+  }
+
+  // Resolve configured home from cortex-settings.json (same hash scheme as cortex/src/config.ts)
+  let homeDir = "";
+  const settingsFile = join(localAppData, "Astral", "cortex-settings.json");
+  if (existsSync(settingsFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(settingsFile, "utf8")) as { home?: string };
+      if (typeof parsed.home === "string" && parsed.home.trim()) homeDir = parsed.home.trim();
+    } catch {
+      // ignore
     }
   }
   if (homeDir) {

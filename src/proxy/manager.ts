@@ -7,12 +7,22 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 export type ServerDef = {
-  command: string; args: string[]; description: string; env?: Record<string, string>; idleMinutes?: number;
+  command: string; args: string[]; description: string; env?: Record<string, string>; idleMinutes?: number; idleTtlMs?: number;
+};
+
+export type ManagerOptions = {
+  /** Default idle TTL in ms when a server omits idleTtlMs / idleMinutes. Defaults to 300_000 (5 min). */
+  idleTtlMs?: number;
+  /** Graceful close timeout before force-killing child tree. Defaults to 5_000 ms. */
+  closeTimeoutMs?: number;
+  /** Periodic idle reaper sweep interval in ms. */
+  reapIntervalMs?: number;
 };
 
 const START_TIMEOUT_MS = 60_000;
 const CALL_TIMEOUT_MS = 120_000;
 const CLOSE_TIMEOUT_MS = 5_000;
+const DEFAULT_IDLE_TTL_MS = 300_000;
 const ROOT = resolve(import.meta.dir, "..", "..");
 
 const INHERIT = [
@@ -87,12 +97,103 @@ function contain(pid: number) {
 /** A start that stop() interrupted: the caller is told, but it is not the server's error. */
 class Cancelled extends Error {}
 
-type Child = { ready: Promise<Client>; stop: () => Promise<void>; pid?: number; busy: number; used: number; timer?: Timer };
+type Child = {
+  ready: Promise<Client>;
+  stop: () => Promise<void>;
+  killSync: () => void;
+  pid?: number;
+  busy: number;
+  lastUsedAt: number;
+  timer?: Timer;
+};
 
-export function createManager(defs: Record<string, ServerDef>) {
+type ActiveEntry = { closeAll: () => Promise<void>; killSync: () => void };
+const activeManagers = new Set<ActiveEntry>();
+let hooksInstalled = false;
+
+function installProcessHooks() {
+  if (hooksInstalled) return;
+  hooksInstalled = true;
+  const triggerCloseAll = () => {
+    for (const entry of [...activeManagers]) void entry.closeAll();
+  };
+  const triggerKillSync = () => {
+    for (const entry of [...activeManagers]) entry.killSync();
+  };
+  process.stdin.once("end", triggerCloseAll);
+  process.stdin.once("close", triggerCloseAll);
+  process.once("beforeExit", triggerCloseAll);
+  process.once("exit", triggerKillSync);
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    const onSignal = () => {
+      const entries = [...activeManagers];
+      const solo = process.listenerCount(signal) === 1;
+      const done = Promise.allSettled(entries.map((e) => e.closeAll()));
+      if (!solo) return;
+      void done.finally(() => {
+        process.removeListener(signal, onSignal);
+        try {
+          process.kill(process.pid, signal);
+        } catch {
+          process.exit(signal === "SIGINT" ? 130 : 143);
+        }
+      });
+    };
+    process.on(signal, onSignal);
+  }
+}
+
+export function createManager(defs: Record<string, ServerDef>, options?: ManagerOptions) {
   const running = new Map<string, Child>();
   const errors = new Map<string, string>();
-  let watching = false;
+  const defaultIdleTtlMs = options?.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+  const closeTimeoutMs = options?.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
+  const sweepMs = options?.reapIntervalMs ?? Math.min(30_000, Math.max(50, defaultIdleTtlMs));
+  let reaper: Timer | undefined;
+
+  const ttlOf = (name: string): number => {
+    const def = defs[name]!;
+    if (typeof def.idleTtlMs === "number" && Number.isFinite(def.idleTtlMs) && def.idleTtlMs >= 0) return def.idleTtlMs;
+    if (typeof def.idleMinutes === "number" && Number.isFinite(def.idleMinutes) && def.idleMinutes >= 0) return def.idleMinutes * 60_000;
+    return defaultIdleTtlMs;
+  };
+
+  async function stopAll() {
+    await Promise.all([...running.values()].map((child) => child.stop()));
+  }
+
+  function killAllSync() {
+    for (const child of [...running.values()]) child.killSync();
+  }
+
+  const entry: ActiveEntry = { closeAll: stopAll, killSync: killAllSync };
+
+  function stopReaperIfEmpty() {
+    if (running.size === 0) {
+      if (reaper) {
+        clearInterval(reaper);
+        reaper = undefined;
+      }
+      activeManagers.delete(entry);
+    }
+  }
+
+  async function reapIdle(now = Date.now()): Promise<number> {
+    const toStop: Child[] = [];
+    for (const [name, child] of running) {
+      if (child.busy === 0 && now - child.lastUsedAt >= ttlOf(name)) toStop.push(child);
+    }
+    if (!toStop.length) return 0;
+    await Promise.all(toStop.map((child) => child.stop()));
+    return toStop.length;
+  }
+
+  function ensureReaper() {
+    if (!reaper) {
+      reaper = setInterval(() => { void reapIdle().catch(() => {}); }, sweepMs);
+      reaper.unref();
+    }
+  }
 
   function launch(name: string): Child {
     const def = defs[name]!;
@@ -109,6 +210,7 @@ export function createManager(defs: Record<string, ServerDef>) {
 
     let release = () => {};
     let stopped = false;
+    let stopPromise: Promise<void> | undefined;
     const start = transport.start.bind(transport);
     transport.start = async () => {
       if (stopped) throw new Cancelled();
@@ -129,22 +231,40 @@ export function createManager(defs: Record<string, ServerDef>) {
     const forget = () => {
       clearTimeout(child.timer);
       if (running.get(name) === child) running.delete(name);
+      stopReaperIfEmpty();
     };
     client.onclose = () => { forget(); release(); };
     const child: Child = {
       busy: 0,
-      used: Date.now(),
+      lastUsedAt: Date.now(),
       ready: undefined!,
-      async stop() {
+      killSync() {
         stopped = true;
         forget();
-        // lets the child exit cleanly first, but never waits on it for long
-        const late = new Promise((done) => setTimeout(done, CLOSE_TIMEOUT_MS).unref());
-        await Promise.race([client.close().catch(() => {}), late]);
         release();
+      },
+      stop() {
+        if (stopPromise) return stopPromise;
+        stopped = true;
+        forget();
+        stopPromise = (async () => {
+          // lets the child exit cleanly first, then force-kills via release() if close hangs
+          let lateTimer: Timer | undefined;
+          const late = new Promise<void>((done) => {
+            lateTimer = setTimeout(done, closeTimeoutMs);
+            lateTimer.unref();
+          });
+          await Promise.race([client.close().catch(() => {}), late]);
+          clearTimeout(lateTimer);
+          release();
+        })();
+        return stopPromise;
       },
     };
     running.set(name, child);
+    activeManagers.add(entry);
+    installProcessHooks();
+    ensureReaper();
     child.ready = client.connect(transport, { timeout: START_TIMEOUT_MS }).then(() => client, async (error) => {
       const cancelled = stopped;
       await child.stop();
@@ -152,10 +272,6 @@ export function createManager(defs: Record<string, ServerDef>) {
       throw new Error(`failed to start: ${error.message}${tail.trim() ? `\nstderr: ${tail.trim().slice(-800)}` : ""}`);
     });
 
-    if (!watching) {
-      watching = true;
-      process.stdin.once("end", () => void stopAll());
-    }
     return child;
   }
 
@@ -166,6 +282,7 @@ export function createManager(defs: Record<string, ServerDef>) {
     try {
       child = running.get(name) ?? launch(name);
       child.busy++;
+      child.lastUsedAt = Date.now();
       clearTimeout(child.timer);
       return await request(await child.ready, { timeout: CALL_TIMEOUT_MS });
     } catch (error) {
@@ -177,18 +294,14 @@ export function createManager(defs: Record<string, ServerDef>) {
       throw new Error(message);
     } finally {
       if (child) {
-        child.used = Date.now();
+        child.lastUsedAt = Date.now();
         if (--child.busy === 0 && running.get(name) === child) {
           const stop = child.stop;
-          child.timer = setTimeout(() => void stop(), (defs[name]!.idleMinutes ?? 5) * 60_000);
+          child.timer = setTimeout(() => void stop(), ttlOf(name));
           child.timer.unref();
         }
       }
     }
-  }
-
-  async function stopAll() {
-    await Promise.all([...running.values()].map((child) => child.stop()));
   }
 
   const status = () => Object.keys(defs).map((name) => {
@@ -198,12 +311,14 @@ export function createManager(defs: Record<string, ServerDef>) {
       running: !!child,
       pid: child?.pid,
       busy: child?.busy ?? 0,
-      idleSeconds: child && !child.busy ? Math.round((Date.now() - child.used) / 1000) : 0,
+      idleSeconds: child && !child.busy ? Math.round((Date.now() - child.lastUsedAt) / 1000) : 0,
+      lastUsedAt: child?.lastUsedAt,
       lastError: errors.get(name),
     };
   });
 
-  return { use, stopAll, status };
+  return { use, stopAll, closeAll: stopAll, reapIdle, status };
 }
 
-export type Manager = ReturnType<typeof createManager>;
+export type Manager = Pick<ReturnType<typeof createManager>, "use" | "stopAll" | "status"> &
+  Partial<Pick<ReturnType<typeof createManager>, "closeAll" | "reapIdle">>;

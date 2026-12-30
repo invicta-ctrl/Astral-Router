@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
-import { childEnv, createManager, type ServerDef } from "./manager";
+import { childEnv, createManager, type Manager, type ServerDef } from "./manager";
 import { registerProxy } from "./register";
 
 const dir = mkdtempSync(join(tmpdir(), "proxy-test-"));
@@ -14,7 +14,7 @@ const def = (extra: Partial<ServerDef> = {}): ServerDef =>
   ({ command: process.execPath, args: [FIXTURE], description: "test server", env: { FIXTURE_LOG: log }, ...extra });
 const starts = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0);
 
-const managers: ReturnType<typeof createManager>[] = [];
+const managers: Manager[] = [];
 function manager(defs: Record<string, ServerDef> = { fx: def() }) {
   const m = createManager(defs);
   managers.push(m);
@@ -60,6 +60,28 @@ test("stops when idle, but never during a call", async () => {
   expect(m.status()[0]!.running).toBe(true);
   expect(await gone(pid)).toEqual([]);
   expect(m.status()[0]!.running).toBe(false);
+});
+
+test("idleTtlMs reaps idle child cleanly and exposes lastUsedAt, reapIdle, and closeAll", async () => {
+  const m = createManager({ fx: def() }, { idleTtlMs: 100, reapIntervalMs: 50 });
+  managers.push(m);
+  const pid = Number((await call(m, "echo", "ttl")).split(" ")[0]);
+  expect(pid).toBeGreaterThan(0);
+  const st = m.status()[0]!;
+  expect(st.running).toBe(true);
+  expect(typeof st.lastUsedAt).toBe("number");
+  expect(await gone(pid)).toEqual([]);
+  expect(m.status()[0]!.running).toBe(false);
+
+  // Manual reapIdle() test with longer TTL
+  const m2 = createManager({ fx: def({ idleTtlMs: 60_000 }) });
+  managers.push(m2);
+  const pid2 = Number((await call(m2, "echo", "manual")).split(" ")[0]);
+  expect(pid2).toBeGreaterThan(0);
+  expect(await m2.reapIdle(Date.now())).toBe(0);
+  expect(await m2.reapIdle(Date.now() + 60_001)).toBe(1);
+  expect(await gone(pid2)).toEqual([]);
+  await m2.closeAll();
 });
 
 test("a crashed server is restarted by the next call", async () => {

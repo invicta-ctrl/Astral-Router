@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { detectCategories, route, routeText } from "./router";
 import { createServer } from "../server";
-import { cortexSessionContextReadOnly, isCortexReadingOff, queryCortexReadOnly } from "./memory/cortex-readonly";
+import { cortexSessionContextReadOnly, isCortexReadingOff, queryCortexReadOnly, resolveCortexDbPath } from "./memory/cortex-readonly";
+import { agentPost, scrubBusSecrets } from "./bus";
 
 test("manifest-driven MCP routing discovers a mock server automatically without editing router.ts", () => {
   const output = routeText("run quantum_calibrate on my superconducting qubit lab", {
@@ -499,6 +500,292 @@ test("session-start injects compact handoff summary, warns on active lock collis
     expect(blockedRes.status).toBe(0);
     expect(blockedRes.stdout.trim()).toBe("");
   } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows SQLite handle release */ }
+  }
+});
+
+test("route hook priority-prepends [BUS:N unread] within 420 chars, emits on empty match, and fails closed when reading_off=true", () => {
+  const dir = mkdtempSync(join(tmpdir(), "router-bus-route-"));
+  const repoDir = join(dir, "demo-bus");
+  const dataDir = join(dir, "data");
+  const sessionsDir = join(dir, "ai-sessions");
+  const busDb = join(sessionsDir, "bus", "bus.sqlite");
+  const cortexDb = join(dir, "cortex.sqlite");
+  mkdirSync(join(repoDir, ".git"), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(join(sessionsDir, "bus"), { recursive: true });
+
+  const db = new Database(cortexDb);
+  db.exec(`
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE engrams (
+      engram_id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      shelf TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT,
+      private INTEGER NOT NULL DEFAULT 0,
+      redacted INTEGER NOT NULL DEFAULT 0,
+      project_slug TEXT,
+      tags_json TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE VIRTUAL TABLE engrams_fts USING fts5(engram_id UNINDEXED, title, content, tags);
+  `);
+  db.prepare("INSERT INTO settings (key, value) VALUES ('reading_off', 'false')").run();
+  const insEngram = db.prepare("INSERT INTO engrams VALUES (?, '2026-12-30T00:00:00Z', 'kept', ?, 'sqlite wal lock debug typescript', 0, 0, 'demo-bus', '[]')");
+  const insFts = db.prepare("INSERT INTO engrams_fts VALUES (?, ?, 'sqlite wal lock debug typescript', '')");
+  for (let i = 0; i < 25; i++) {
+    insEngram.run(`eng_${i}`, `SQLite Note ${i}`);
+    insFts.run(`eng_${i}`, `SQLite Note ${i}`);
+  }
+  db.close();
+
+  agentPost({ from: "claude-a", to: "agy", project_slug: "demo-bus", intent: "ping1", payload: { ok: 1 } }, busDb);
+  agentPost({ from: "claude-a", to: "agy", project_slug: "demo-bus", intent: "ping2", payload: { ok: 2 } }, busDb);
+
+  const cli = resolve(import.meta.dir, "..", "src", "cli.ts");
+  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb };
+
+  try {
+    // Rich prompt with 25 matching notes + skills: BUS prefix must stay intact at index 0, total <= 420 chars
+    const longRes = spawnSync(process.execPath, [cli, "route"], {
+      input: JSON.stringify({
+        cwd: repoDir,
+        prompt: "Debug SQLite WAL locking errors and write TypeScript tests for MCP security hardening",
+      }),
+      encoding: "utf8",
+      env,
+    });
+    expect(longRes.status).toBe(0);
+    const longOut = longRes.stdout.trim();
+    expect(longOut.startsWith("[BUS:2 unread -> call agent_inbox] ")).toBe(true);
+    expect(longOut.length).toBeLessThanOrEqual(420);
+    expect(longOut).toContain("Astral Router:");
+
+    // Unmatched prompt still emits [BUS:2 unread -> call agent_inbox]
+    const emptyMatchRes = spawnSync(process.execPath, [cli, "route"], {
+      input: JSON.stringify({ cwd: repoDir, prompt: "zzzqxjklmnop vvvwrstuvwxyz bbbccddeeffg" }),
+      encoding: "utf8",
+      env,
+    });
+    expect(emptyMatchRes.status).toBe(0);
+    expect(emptyMatchRes.stdout.trim()).toBe("[BUS:2 unread -> call agent_inbox]");
+
+    // reading_off=true fails closed: no BUS prefix and no stored notes count
+    const db2 = new Database(cortexDb);
+    db2.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('reading_off', 'true')").run();
+    db2.close();
+    const blockedRes = spawnSync(process.execPath, [cli, "route"], {
+      input: JSON.stringify({
+        cwd: repoDir,
+        prompt: "Debug SQLite WAL locking errors and write TypeScript tests for MCP security hardening",
+      }),
+      encoding: "utf8",
+      env,
+    });
+    expect(blockedRes.status).toBe(0);
+    const blockedOut = blockedRes.stdout.trim();
+    expect(blockedOut).not.toContain("[BUS:");
+    expect(blockedOut).not.toContain("relevant stored note");
+
+    // Corrupt cortex.sqlite fails closed as well
+    const corruptDb = join(dir, "corrupt.sqlite");
+    writeFileSync(corruptDb, "corrupt sqlite data");
+    const corruptRes = spawnSync(process.execPath, [cli, "route"], {
+      input: JSON.stringify({ cwd: repoDir, prompt: "zzzqxjklmnop vvvwrstuvwxyz bbbccddeeffg" }),
+      encoding: "utf8",
+      env: { ...env, ASTRAL_CORTEX_DB: corruptDb },
+    });
+    expect(corruptRes.status).toBe(0);
+    expect(corruptRes.stdout.trim()).not.toContain("[BUS:");
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows SQLite handle release */ }
+  }
+});
+
+test("session-start surfaces unread bus count and compact astral-backend delta when newer, scrubbing secrets/paths", () => {
+  const dir = mkdtempSync(join(tmpdir(), "router-backend-delta-"));
+  const repoDir = join(dir, "demo-app");
+  const dataDir = join(dir, "data");
+  const sessionsDir = join(dir, "ai-sessions");
+  const handoffsDir = join(sessionsDir, "handoffs");
+  const busDb = join(sessionsDir, "bus", "bus.sqlite");
+  const cortexDb = join(dir, "cortex.sqlite");
+  mkdirSync(join(repoDir, ".git"), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(handoffsDir, { recursive: true });
+  mkdirSync(join(sessionsDir, "bus"), { recursive: true });
+
+  const db = new Database(cortexDb);
+  db.exec(`
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE engrams (
+      engram_id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      shelf TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT,
+      private INTEGER NOT NULL DEFAULT 0,
+      redacted INTEGER NOT NULL DEFAULT 0,
+      project_slug TEXT,
+      tags_json TEXT NOT NULL DEFAULT '[]'
+    );
+  `);
+  db.prepare("INSERT INTO settings (key, value) VALUES ('reading_off', 'false')").run();
+  db.close();
+
+  agentPost({ from: "claude-a", to: "agy", project_slug: "demo-app", intent: "sync", payload: { step: 1 } }, busDb);
+  writeFileSync(join(handoffsDir, "demo-app.json"), JSON.stringify({
+    updated_at: "2026-12-28T10:00:00Z",
+    owner_slot: "unlocked",
+    branch: "main",
+    head_sha: "aaaa1111",
+    last_verified: "ok",
+    next_exact_action: "continue",
+  }));
+  writeFileSync(join(handoffsDir, "astral-backend.json"), JSON.stringify({
+    updated_at: "2026-12-29T12:00:00Z",
+    head_sha: "router:1234567/cortex:abcdef0",
+    last_verified: "router 120/120 pass",
+    next_exact_action: "check sk-proj-1234567890abcdef1234567890 at /home/alice/repo and " + "x".repeat(160),
+  }));
+
+  const cli = resolve(import.meta.dir, "..", "src", "cli.ts");
+  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb };
+
+  try {
+    const res = spawnSync(process.execPath, [cli, "session-start"], {
+      input: JSON.stringify({ cwd: repoDir }),
+      encoding: "utf8",
+      env,
+    });
+    expect(res.status).toBe(0);
+    const lines = res.stdout.trim().split("\n");
+    const deltaLine = lines.find((l) => l.startsWith("Backend delta (astral-backend):"));
+    expect(deltaLine).toBeDefined();
+    expect(deltaLine!.length).toBeLessThanOrEqual(220);
+    expect(deltaLine).toContain("head=router:1234567/cortex:abcdef0");
+    expect(deltaLine).toContain("verified=router 120/120 pass");
+    expect(deltaLine).not.toContain("sk-proj-1234567890");
+    expect(deltaLine).not.toContain("/home/alice/repo");
+    expect(lines.some((l) => l.includes("Astral Bus: bus_unread=1 (call agent_inbox)"))).toBe(true);
+
+    // When active project handoff is newer, backend delta is omitted
+    writeFileSync(join(handoffsDir, "demo-app.json"), JSON.stringify({
+      updated_at: "2026-12-30T12:00:00Z",
+      owner_slot: "unlocked",
+      branch: "main",
+      head_sha: "bbbb2222",
+      last_verified: "ok",
+      next_exact_action: "done",
+    }));
+    const newerRes = spawnSync(process.execPath, [cli, "session-start"], {
+      input: JSON.stringify({ cwd: repoDir }),
+      encoding: "utf8",
+      env,
+    });
+    expect(newerRes.status).toBe(0);
+    expect(newerRes.stdout.trim()).not.toContain("Backend delta (astral-backend):");
+
+    // reading_off=true returns ""
+    const db2 = new Database(cortexDb);
+    db2.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('reading_off', 'true')").run();
+    db2.close();
+    const blockedRes = spawnSync(process.execPath, [cli, "session-start"], {
+      input: JSON.stringify({ cwd: repoDir }),
+      encoding: "utf8",
+      env,
+    });
+    expect(blockedRes.status).toBe(0);
+    expect(blockedRes.stdout.trim()).toBe("");
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows SQLite handle release */ }
+  }
+});
+
+test("H3 & H9: backend delta scrubs AWS/bare sk-/UNC/forward-slash/spaced Windows paths and ASTRAL_CORTEX_HOME stays isolated", () => {
+  const dir = mkdtempSync(join(tmpdir(), "router-h3-h9-"));
+  const repoDir = join(dir, "demo-sec");
+  const dataDir = join(dir, "data");
+  const sessionsDir = join(dir, "ai-sessions");
+  const handoffsDir = join(sessionsDir, "handoffs");
+  const cortexDb = join(dir, "cortex.sqlite");
+  mkdirSync(join(repoDir, ".git"), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(handoffsDir, { recursive: true });
+
+  const db = new Database(cortexDb);
+  db.exec(`
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE engrams (
+      engram_id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      shelf TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT,
+      private INTEGER NOT NULL DEFAULT 0,
+      redacted INTEGER NOT NULL DEFAULT 0,
+      project_slug TEXT,
+      tags_json TEXT NOT NULL DEFAULT '[]'
+    );
+  `);
+  db.prepare("INSERT INTO settings (key, value) VALUES ('reading_off', 'false')").run();
+  db.close();
+
+  const cli = resolve(import.meta.dir, "..", "src", "cli.ts");
+  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb };
+
+  const awsKey = "AKIA" + "IOSFODNN7EXAMPLE";
+  const bareSk = "sk-" + "1234567890abcdefghijklmnop";
+  const stripeSk = "sk_live_" + "1234567890abcdef1234";
+  const slackTok = "xoxb-" + "1234567890-abcdef";
+  const spacedWinPath = "C:\\Users\\John Doe\\project\\file.ts";
+  const fwdWinPath = "D:/Documents/Projects/secret/file.ts";
+  const uncPath = "\\\\fileserver\\share\\team\\doc.txt";
+
+  expect(scrubBusSecrets(awsKey)).toBe("[REDACTED]");
+  expect(scrubBusSecrets(bareSk)).toBe("[REDACTED]");
+  expect(scrubBusSecrets(stripeSk)).toBe("[REDACTED]");
+  expect(scrubBusSecrets(slackTok)).toBe("[REDACTED]");
+  expect(scrubBusSecrets("password=supersecretval")).toBe("[REDACTED]");
+
+  const prevHome = process.env.ASTRAL_CORTEX_HOME;
+  const prevDb = process.env.ASTRAL_CORTEX_DB;
+  try {
+    // Check each path/secret pattern in readBackendDelta output (under the 220-char cap)
+    const cases: Array<[string, string[]]> = [
+      [`key ${awsKey} and ${bareSk}`, [awsKey, bareSk]],
+      [`open ${spacedWinPath}`, ["John", "Doe", "project\\file.ts"]],
+      [`see ${fwdWinPath}; then ${uncPath}`, ["Documents/Projects", "fileserver", "share\\team"]],
+    ];
+    for (const [nextAction, forbidden] of cases) {
+      writeFileSync(join(handoffsDir, "astral-backend.json"), JSON.stringify({
+        updated_at: "2026-12-30T12:00:00Z",
+        head_sha: "abc1234",
+        last_verified: "ok",
+        next_exact_action: nextAction,
+      }));
+      const res = spawnSync(process.execPath, [cli, "session-start"], {
+        input: JSON.stringify({ cwd: repoDir }),
+        encoding: "utf8",
+        env,
+      });
+      expect(res.status).toBe(0);
+      const deltaLine = res.stdout.trim().split("\n").find((l) => l.startsWith("Backend delta (astral-backend):"));
+      expect(deltaLine).toBeDefined();
+      expect(deltaLine!.length).toBeLessThanOrEqual(220);
+      for (const bad of forbidden) expect(deltaLine!).not.toContain(bad);
+    }
+
+    // H9: explicit ASTRAL_CORTEX_HOME pointing to empty temp dir must NOT fall back to live %LOCALAPPDATA% DB
+    delete process.env.ASTRAL_CORTEX_DB;
+    process.env.ASTRAL_CORTEX_HOME = join(dir, "empty-cortex-home");
+    expect(resolveCortexDbPath()).toBeNull();
+  } finally {
+    if (prevHome === undefined) delete process.env.ASTRAL_CORTEX_HOME;
+    else process.env.ASTRAL_CORTEX_HOME = prevHome;
+    if (prevDb === undefined) delete process.env.ASTRAL_CORTEX_DB;
+    else process.env.ASTRAL_CORTEX_DB = prevDb;
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows SQLite handle release */ }
   }
 });

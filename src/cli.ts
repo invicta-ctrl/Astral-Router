@@ -13,6 +13,61 @@ async function hookInput(): Promise<{ cwd?: unknown; prompt?: unknown }> {
   }
 }
 
+const MAX_ROUTE_OUTPUT = 420;
+const MAX_BACKEND_DELTA = 220;
+
+function parseTimestampMs(v: unknown): number {
+  if (typeof v === "number" && Number.isFinite(v)) return v < 1e12 ? v * 1000 : v;
+  if (typeof v === "string" && v.trim()) return Date.parse(v.trim());
+  return NaN;
+}
+
+function readJsonFile(
+  fs: typeof import("node:fs"),
+  file: string | null,
+): Record<string, unknown> | null {
+  if (!file) return null;
+  try {
+    if (!fs.existsSync(file)) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readBackendDelta(activeSlug?: string): Promise<string | null> {
+  if (activeSlug === "astral-backend") return null;
+  const fs = await import("node:fs");
+  const { resolveHandoffPath } = await import("./memory/handoff-readonly");
+  const { scrubBusSecrets } = await import("./bus");
+  const backend = readJsonFile(fs, resolveHandoffPath("astral-backend"));
+  if (!backend) return null;
+  const backendMs = parseTimestampMs(backend.updated_at);
+  if (!Number.isFinite(backendMs)) return null;
+  if (activeSlug) {
+    const active = readJsonFile(fs, resolveHandoffPath(activeSlug));
+    const activeMs = active ? parseTimestampMs(active.updated_at) : NaN;
+    if (Number.isFinite(activeMs) && backendMs <= activeMs) return null;
+  }
+  const scrubPaths = (s: string) =>
+    s
+      .replace(/\\\\[^\\\s|;,]+\\[^\\\s|;,]+(?:\\[^|;,"')\r\n]*)?/g, (m) => "[path]" + (/\s+$/.exec(m)?.[0] ?? ""))
+      .replace(/\b[A-Za-z]:[\\/][^|;,"')\r\n]+/g, (m) => "[path]" + (/\s+$/.exec(m)?.[0] ?? ""))
+      .replace(/(?<![A-Za-z0-9_.:/-])\/(?:Users|home|var|etc)\/[^\s|;,"')\r\n]+/g, "[path]");
+  const clean = (v: unknown) =>
+    typeof v === "string"
+      ? scrubPaths(scrubBusSecrets(v.replace(/\s+/g, " ").trim()))
+      : "";
+  const head = clean(backend.head_sha);
+  const verified = clean(backend.last_verified);
+  const next = clean(backend.next_exact_action);
+  const parts = [head && `head=${head}`, verified && `verified=${verified}`, next && `next=${next}`].filter(Boolean);
+  if (!parts.length) return null;
+  const line = `Backend delta (astral-backend): ${parts.join(" | ")}`;
+  return line.length <= MAX_BACKEND_DELTA ? line : line.slice(0, MAX_BACKEND_DELTA - 3).trimEnd() + "...";
+}
+
 async function route(prompt: string, cwd: string) {
   const text = prompt.trim();
   // short replies ("yes do it") and slash commands need no routing
@@ -21,7 +76,8 @@ async function route(prompt: string, cwd: string) {
   if (/<(task-notification|agent-message|cross-session-message|ci-monitor-event|side-sessions-event)\b|\[SYSTEM NOTIFICATION/.test(text)) return "";
   const { registerProject } = await import("./memory/projects");
   const { countRelevant } = await import("./memory/store");
-  const { queryCortexReadOnly } = await import("./memory/cortex-readonly");
+  const { isCortexReadingOff, queryCortexReadOnly } = await import("./memory/cortex-readonly");
+  const { countBusUnread } = await import("./bus");
   let project: ReturnType<typeof registerProject>;
   try {
     project = registerProject(cwd);
@@ -29,8 +85,10 @@ async function route(prompt: string, cwd: string) {
     console.error(`astral: ${(error as Error).message}`); // skills and global notes still apply
   }
   const cortex = queryCortexReadOnly(text, project?.slug);
-  // Fail-closed: if Cortex reading_off === true, return 0 notes without falling back to legacy store.
-  const count = cortex.blocked ? 0 : (cortex.available && cortex.count > 0 ? cortex.count : countRelevant(text, project?.slug));
+  // Fail-closed: if Cortex reading_off === true (or cortex.sqlite is unreadable/corrupt), emit 0 notes and 0 bus count.
+  const readingOff = cortex.blocked || (!cortex.available && isCortexReadingOff());
+  const count = readingOff ? 0 : (cortex.available && cortex.count > 0 ? cortex.count : countRelevant(text, project?.slug));
+  const unread = readingOff ? 0 : countBusUnread(project?.slug);
   let slugs: string[] = [];
   // a bare name says too little to be opened: a few words of what the skill is for go with it
   const gist = (about: string) => (about.length > 70 ? about.slice(0, 70).replace(/\s+\S*$/, "") + "..." : about).replace(/[;()]/g, ",");
@@ -48,7 +106,14 @@ async function route(prompt: string, cwd: string) {
     slugs.length && `MANDATORY skills that fit: ${slugs.join(", ")} — call route_task BEFORE acting`,
     count && `${count > 20 ? "20+" : count} relevant stored note${count === 1 ? "" : "s"} (memory_search)`,
   ].filter(Boolean);
-  return parts.length ? `Astral Router: ${parts.join("; ")}.`.slice(0, 300) : "";
+  const body = parts.length ? `Astral Router: ${parts.join("; ")}.` : "";
+  if (unread > 0) {
+    const prefix = `[BUS:${unread} unread -> call agent_inbox] `;
+    if (!body) return prefix.trimEnd();
+    const room = MAX_ROUTE_OUTPUT - prefix.length;
+    return room > 0 ? prefix + body.slice(0, room) : prefix.trimEnd();
+  }
+  return body ? body.slice(0, MAX_ROUTE_OUTPUT) : "";
 }
 
 async function run() {
@@ -74,11 +139,12 @@ async function run() {
   const cortexCtx = cortexSessionContextReadOnly(slug);
   if (cortexCtx.blocked) return "";
   const handoff = slug ? readHandoffSummary(slug) : null;
+  const backendDelta = await readBackendDelta(slug);
   const unread = countBusUnread(slug);
   const busLine = unread > 0 ? `Astral Bus: bus_unread=${unread} (call agent_inbox)`.slice(0, 80) : null;
-  if (cortexCtx.available && cortexCtx.summary) return [handoff, busLine, cortexCtx.summary].filter(Boolean).join("\n");
+  if (cortexCtx.available && cortexCtx.summary) return [handoff, backendDelta, busLine, cortexCtx.summary].filter(Boolean).join("\n");
   const { context } = await import("./memory/store");
-  return [handoff, busLine, context(cwd)].filter(Boolean).join("\n");
+  return [handoff, backendDelta, busLine, context(cwd)].filter(Boolean).join("\n");
 }
 
 let output = "";
