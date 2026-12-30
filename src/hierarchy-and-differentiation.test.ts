@@ -1,13 +1,26 @@
 // Tests for Fixed 5-Tier Hierarchy, Zero-Empty-Route Law, Deterministic Duplicate Differentiation,
 // Fast Catalog Disk Cache, Latency SLAs, and Safe Marker-Delimited setup.mjs Rule Sync.
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+
+const __cortexDir = mkdtempSync(join(tmpdir(), "router-hierarchy-test-cortex-"));
+const __prevCortex = { home: process.env.ASTRAL_CORTEX_HOME, skip: process.env.ASTRAL_CORTEX_SKIP_INGEST };
+process.env.ASTRAL_CORTEX_HOME = __cortexDir;
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
+afterAll(() => {
+  if (__prevCortex.home === undefined) delete process.env.ASTRAL_CORTEX_HOME; else process.env.ASTRAL_CORTEX_HOME = __prevCortex.home;
+  if (__prevCortex.skip === undefined) delete process.env.ASTRAL_CORTEX_SKIP_INGEST; else process.env.ASTRAL_CORTEX_SKIP_INGEST = __prevCortex.skip;
+  rmSync(__cortexDir, { recursive: true, force: true });
+});
+
 import { canonicalAliases, readSkill, skills } from "./catalog";
 import { differentiateCandidates, hasBoundedToken, precomputeOverlapClusters } from "./differentiation";
-import { TIER1_MANDATORY_CODING, TIER2_CATEGORY_FLOOR, verifyHierarchyIntegrity } from "./hierarchy";
+import { classifyRoutingDepth, TIER1_MANDATORY_CODING, TIER2_CATEGORY_FLOOR, verifyHierarchyIntegrity } from "./hierarchy";
+import { resolveCortexDbPath } from "./memory/cortex-readonly";
+import { autoIngestRouteTurn } from "./memory/register";
 import { loadPacks } from "./packs";
 import { detectCategories, route, routeText, SUGGEST } from "./router";
 import { categoryStarBoost, STAR_REGISTRY, starWeight } from "./star-registry";
@@ -49,7 +62,7 @@ test("100% of Tier 1 and Tier 2 hierarchy slugs exist in live catalog and codeba
 });
 
 test("Hard Zero-Empty-Route invariant across 16 trivial, 1-word, Taglish, and general prompts", () => {
-  const prompts = [
+  const lightPrompts = [
     "hi",
     "hello",
     "thanks",
@@ -57,18 +70,14 @@ test("Hard Zero-Empty-Route invariant across 16 trivial, 1-word, Taglish, and ge
     "what is 2+2",
     "yes",
     "no",
-    "explain mutexes",
-    "quick sanity check",
+    "got it",
     "kamusta ka?",
     "salamat po",
-    "ano ang idempotency?",
-    "paano gumagana ang b-tree index?",
-    "zzzz qqqq",
     "42",
     "sure, go ahead",
   ];
 
-  for (const p of prompts) {
+  for (const p of lightPrompts) {
     const picks = route(p);
     expect(picks.length, `route(${JSON.stringify(p)}) must be non-empty`).toBeGreaterThanOrEqual(1);
     for (const s of picks) {
@@ -81,13 +90,23 @@ test("Hard Zero-Empty-Route invariant across 16 trivial, 1-word, Taglish, and ge
     const out = routeText(p);
     expect(out, `routeText(${JSON.stringify(p)}) must not emit dead-end`).not.toContain("No skill matches");
     expect(out, `routeText(${JSON.stringify(p)}) must never emit picks: none`).not.toContain("picks: none");
-    expect(out, `routeText(${JSON.stringify(p)}) must auto-load primary skill`).toContain("auto_loaded:");
-    expect(out).toContain("## ACTIVE SKILL (AUTO-LOADED — MANDATORY, FOLLOW NOW):");
+    expect(out, `routeText(${JSON.stringify(p)}) must be light advisory`).toContain("depth: light | invocation: advisory");
+    expect(out).not.toContain("auto_loaded:");
+    expect(out).not.toContain("MANDATORY");
+    expect(out).not.toContain("CALL read_skill NOW");
+    expect(out).not.toContain("call route_task BEFORE acting");
   }
 
-  // Explanatory prompts include teach alongside general floor
+  // Explanatory prompts stay standard depth, auto-inline top skill, and include teach alongside general floor
+  for (const p of ["explain mutexes", "ano ang idempotency?", "paano gumagana ang b-tree index?"]) {
+    const out = routeText(p);
+    expect(out).toContain("depth: standard | invocation: standard");
+    expect(out).toContain("auto_loaded:");
+    expect(route(p).map((s) => s.slug)).not.toContain("subagent-driven-development");
+  }
   expect(route("explain mutexes").map((s) => s.slug)).toContain("teach");
   expect(route("ano ang idempotency?").map((s) => s.slug)).toContain("teach");
+  expect(route("zzzz qqqq").length).toBeGreaterThanOrEqual(1);
 });
 
 test("Tier 1 mandatory coding/writer skills are always present on coding/architecture/debugging/testing/refactor/orchestration prompts and never suppressed", () => {
@@ -188,7 +207,7 @@ test("Deterministic duplicate differentiation: category-scoped star priority, Di
 test("Catalog disk cache hit, ASTRAL_CATALOG_CACHE=off bypass, corrupt recovery, and route_task p95 < 25ms SLA", () => {
   const dir = mkdtempSync(join(tmpdir(), "router-cache-sla-"));
   try {
-    const baseEnv = { ...process.env, ASTRAL_DATA: dir, ASTRAL_CORTEX_HOME: dir };
+    const baseEnv = { ...process.env, ASTRAL_DATA: dir, ASTRAL_CORTEX_HOME: dir, ASTRAL_CORTEX_SKIP_INGEST: "1" };
 
     // 1. Cold run creates catalog-cache.json
     const cold = spawnSync(process.execPath, [
@@ -254,7 +273,7 @@ test("Catalog disk cache hit, ASTRAL_CATALOG_CACHE=off bypass, corrupt recovery,
     const routeP95 = routeTimes[Math.floor(routeTimes.length * 0.95)]!;
     expect(routeP95).toBeLessThan(25);
 
-    // 6. Cached cli.ts route hook returns mandatory skills even on short prompts ("hi", "explain mutexes")
+    // 6. Cached cli.ts route hook emits compact advisory/light hint (not MANDATORY banner) on trivial greetings
     const cli = resolve(import.meta.dir, "cli.ts");
     const shortRes = spawnSync(process.execPath, [cli, "route"], {
       input: JSON.stringify({ cwd: resolve(import.meta.dir, ".."), prompt: "hi" }),
@@ -262,7 +281,9 @@ test("Catalog disk cache hit, ASTRAL_CATALOG_CACHE=off bypass, corrupt recovery,
       env: baseEnv,
     });
     expect(shortRes.status).toBe(0);
-    expect(shortRes.stdout).toContain("MANDATORY skills that fit:");
+    expect(shortRes.stdout).toContain("advisory/light");
+    expect(shortRes.stdout).not.toContain("MANDATORY skills that fit:");
+    expect(shortRes.stdout).not.toContain("call route_task BEFORE acting");
     expect(shortRes.stdout.trim().length).toBeLessThanOrEqual(420);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -356,7 +377,7 @@ test("route_task never returns more than its cap, and says so plainly when no sk
   try {
     const res = spawnSync(process.execPath, ["-e", `const { routeText } = await import("./src/router"); console.log(routeText("fix the bug in my code"));`], {
       cwd: resolve(import.meta.dir, ".."), encoding: "utf8",
-      env: { ...process.env, ASTRAL_PACKS: empty, ASTRAL_DATA: join(empty, "data"), AAS_ROOT: empty },
+      env: { ...process.env, ASTRAL_PACKS: empty, ASTRAL_DATA: join(empty, "data"), AAS_ROOT: empty, ASTRAL_CORTEX_HOME: join(empty, "cortex"), ASTRAL_CORTEX_SKIP_INGEST: "1" },
     });
     expect(res.status).toBe(0);
     expect(res.stdout).toContain("No skill packs are installed");
@@ -617,7 +638,7 @@ test("HOLE 1 (loadPack live): walkRoot, realRoots, pack.files reject junctions a
     ], {
       cwd: tmpRepo,
       encoding: "utf8",
-      env: { ...process.env, ASTRAL_PACKS: tmpRepo, ASTRAL_DATA: join(root, "data"), AAS_ROOT: outside },
+      env: { ...process.env, ASTRAL_PACKS: tmpRepo, ASTRAL_DATA: join(root, "data"), AAS_ROOT: outside, ASTRAL_CORTEX_HOME: join(root, "cortex"), ASTRAL_CORTEX_SKIP_INGEST: "1" },
     });
     expect(res.status).toBe(0);
     const loaded = JSON.parse(res.stdout.trim()) as string[];
@@ -712,7 +733,7 @@ test("HOLE 5 + P2 #6: packs.ts isInside() and fileAliases reject drive-relative,
 test("HOLE 6: anchored cli.ts skip regex drops leading task-notification but routes user questions mentioning it", () => {
   const dir = mkdtempSync(join(tmpdir(), "router-cli-anchor-"));
   const cli = resolve(import.meta.dir, "cli.ts");
-  const env = { ...process.env, ASTRAL_DATA: dir, ASTRAL_CORTEX_HOME: dir };
+  const env = { ...process.env, ASTRAL_DATA: dir, ASTRAL_CORTEX_HOME: dir, ASTRAL_CORTEX_SKIP_INGEST: "1", ASTRAL_AI_SESSIONS_DIR: dir };
   try {
     const sysEcho = spawnSync(process.execPath, [cli, "route"], {
       input: JSON.stringify({ cwd: dir, prompt: "<task-notification>internal ping</task-notification>" }),
@@ -737,7 +758,7 @@ test("HOLE 6: anchored cli.ts skip regex drops leading task-notification but rou
 test("HOLE 3: cold cli.ts route 20-spawn p95 < 80ms SLA", () => {
   const dir = mkdtempSync(join(tmpdir(), "router-cli-sla-"));
   const cli = resolve(import.meta.dir, "cli.ts");
-  const env = { ...process.env, ASTRAL_DATA: dir, ASTRAL_CORTEX_HOME: dir };
+  const env = { ...process.env, ASTRAL_DATA: dir, ASTRAL_CORTEX_HOME: dir, ASTRAL_CORTEX_SKIP_INGEST: "1", ASTRAL_AI_SESSIONS_DIR: dir };
   const prompts = [
     "hi",
     "debug flaky worker queue",
@@ -765,7 +786,12 @@ test("HOLE 3: cold cli.ts route 20-spawn p95 < 80ms SLA", () => {
       });
       times.push(performance.now() - t0);
       expect(r.status).toBe(0);
-      expect(r.stdout).toContain("MANDATORY skills that fit:");
+      if (prompts[i % prompts.length] === "hi") {
+        expect(r.stdout).toContain("advisory/light");
+        expect(r.stdout).not.toContain("MANDATORY skills that fit:");
+      } else {
+        expect(r.stdout).toContain("MANDATORY skills that fit:");
+      }
     }
     times.sort((a, b) => a - b);
     const p95 = times[Math.ceil(times.length * 0.95) - 1]!;
@@ -774,3 +800,146 @@ test("HOLE 3: cold cli.ts route 20-spawn p95 < 80ms SLA", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("Finding 3: Smart 5-Tier Routing Depth — 25 light, standard, and 15 full prompts + full routing override", () => {
+  const light25 = [
+    "hi",
+    "hello",
+    "hey",
+    "thanks",
+    "thank you",
+    "ok",
+    "okay",
+    "got it",
+    "good morning",
+    "good evening",
+    "sounds good",
+    "sure",
+    "yes",
+    "no",
+    "bye",
+    "what is 2+2",
+    "15 * 7",
+    "100 / 4",
+    "capital of France",
+    "what is the capital of Japan",
+    "what port is HTTPS",
+    "what port does SSH use",
+    "translate hello to Tagalog",
+    "how do you say thank you in Japanese",
+    "salamat po",
+  ];
+  expect(light25.length).toBe(25);
+  for (const p of light25) {
+    const d = classifyRoutingDepth(p, detectCategories(p), false);
+    expect(d, `classifyRoutingDepth(${JSON.stringify(p)})`).toMatchObject({
+      depth: "light",
+      invocation: "advisory",
+      inlinePrimary: false,
+    });
+    const out = routeText(p);
+    expect(out, `routeText(${JSON.stringify(p)}) must be light advisory`).toContain("depth: light | invocation: advisory");
+    expect(out, `routeText(${JSON.stringify(p)}) must keep >= 1 pick`).toMatch(/\| picks: [^|\]]+/);
+    expect(out).not.toContain("auto_loaded:");
+    expect(out).not.toContain("MANDATORY");
+    expect(out).not.toContain("CALL read_skill NOW");
+    expect(out).not.toContain("call route_task BEFORE acting");
+    expect(out.length, `light output for ${JSON.stringify(p)} should stay compact`).toBeLessThan(400);
+  }
+
+  const standardPrompts = [
+    "explain mutexes",
+    "what is a B-tree",
+    "how does consistent hashing work",
+    "create a docx report",
+    "design a landing page",
+    "summarize what is known about coral reef noise",
+  ];
+  for (const p of standardPrompts) {
+    const out = routeText(p);
+    expect(out, `routeText(${JSON.stringify(p)}) must be standard depth`).toContain("depth: standard | invocation: standard");
+    expect(out, `routeText(${JSON.stringify(p)}) must inline primary`).toContain("auto_loaded:");
+    expect(route(p).map((s) => s.slug), `standard prompt ${JSON.stringify(p)} must not force subagent-driven-development`).not.toContain("subagent-driven-development");
+  }
+
+  const full15 = [
+    "implement a rate limiter middleware in TypeScript",
+    "refactor the authentication module architecture and deepen module boundaries",
+    "debug a flaky race condition in the worker queue",
+    "write unit tests for the payment ledger",
+    "orchestrate parallel writer and auditor subagents for wave 2",
+    "build a REST API service with PostgreSQL",
+    "split this monolith into microservices",
+    "add pagination to the user table query",
+    "hunt IDOR and SSRF vulnerabilities for a HackerOne bug bounty",
+    "audit MCP server for prompt injection and tool poisoning",
+    "triage SIEM alerts using MITRE ATT&CK and ransomware incident response playbook",
+    "plan and build a secure oauth dashboard UI with unit tests and verify before shipping",
+    "open a pull request for this branch and verify before merging",
+    "inspect local repo on my pc and check git status",
+    "run rea binary analysis on this apk",
+  ];
+  expect(full15.length).toBe(15);
+  for (const p of full15) {
+    const out = routeText(p);
+    expect(out, `routeText(${JSON.stringify(p)}) must be full depth`).toContain("depth: full | invocation: mandatory");
+    expect(out, `routeText(${JSON.stringify(p)}) must inline primary`).toContain("auto_loaded:");
+    expect(out).toContain("## ACTIVE SKILL (AUTO-LOADED — MANDATORY, FOLLOW NOW):");
+  }
+  for (const codingP of full15.slice(0, 8)) {
+    const slugs = route(codingP).map((s) => s.slug);
+    for (const req of TIER1_MANDATORY_CODING) {
+      expect(slugs, `full prompt ${JSON.stringify(codingP)} missing Tier 1 ${req}`).toContain(req);
+    }
+  }
+
+  // Explicit "use full routing" override & forceFull option escalate even a trivial prompt to full mandatory routing
+  const overrideText = routeText("hi, use full routing");
+  expect(overrideText).toContain("depth: full | invocation: mandatory");
+  expect(overrideText).toContain("auto_loaded:");
+  expect(overrideText).toContain("## REQUIRED COMPANION SKILLS — CALL read_skill NOW BEFORE EDITING OR ANSWERING:");
+
+  const forcedText = routeText("hi", { forceFull: true });
+  expect(forcedText).toContain("depth: full | invocation: mandatory");
+  expect(forcedText).toContain("auto_loaded:");
+
+  // M-7 regression: fractions, percentage math, and leader 1-fact lookups stay light advisory (never matching composio/pptx)
+  for (const p of ["what is 1/2", "what is 1/2 + 1/4", "what is 15% of 200?", "20% of 50", "who is the president of France?"]) {
+    expect(classifyRoutingDepth(p, detectCategories(p), false), `M-7 ${JSON.stringify(p)}`).toMatchObject({
+      depth: "light",
+      invocation: "advisory",
+      inlinePrimary: false,
+    });
+    const out = routeText(p);
+    expect(out, `M-7 routeText(${JSON.stringify(p)})`).toContain("depth: light | invocation: advisory");
+    expect(out).not.toContain("auto_loaded:");
+    expect(out).not.toContain("MANDATORY");
+    expect(out).not.toContain("composio/pptx");
+  }
+});
+
+test("Finding 1: ASTRAL_CORTEX_SKIP_INGEST=1 blocks unconfigured Cortex DB lookup and autoIngestRouteTurn writes", () => {
+  const prevDb = process.env.ASTRAL_CORTEX_DB;
+  const prevHome = process.env.ASTRAL_CORTEX_HOME;
+  const prevSkip = process.env.ASTRAL_CORTEX_SKIP_INGEST;
+  try {
+    delete process.env.ASTRAL_CORTEX_DB;
+    delete process.env.ASTRAL_CORTEX_HOME;
+    process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
+    expect(resolveCortexDbPath()).toBeNull();
+
+    let called = false;
+    autoIngestRouteTurn(
+      { use: async () => { called = true; return { content: [] }; } } as never,
+      "test-session",
+      0,
+      "hi",
+      "out",
+    );
+    expect(called).toBe(false);
+  } finally {
+    if (prevDb === undefined) delete process.env.ASTRAL_CORTEX_DB; else process.env.ASTRAL_CORTEX_DB = prevDb;
+    if (prevHome === undefined) delete process.env.ASTRAL_CORTEX_HOME; else process.env.ASTRAL_CORTEX_HOME = prevHome;
+    if (prevSkip === undefined) delete process.env.ASTRAL_CORTEX_SKIP_INGEST; else process.env.ASTRAL_CORTEX_SKIP_INGEST = prevSkip;
+  }
+});

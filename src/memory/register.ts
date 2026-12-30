@@ -102,7 +102,7 @@ export function autoIngestRouteTurn(
   routeOutput: string,
   projectSlug?: string,
 ): void {
-  if (!manager || process.env.ASTRAL_CORTEX_DISABLED === "1" || process.env.ASTRAL_AUTO_INGEST === "0") return;
+  if (!manager || process.env.ASTRAL_CORTEX_DISABLED === "1" || process.env.ASTRAL_AUTO_INGEST === "0" || process.env.ASTRAL_CORTEX_SKIP_INGEST === "1") return;
   const now = new Date().toISOString();
   void callCortexTool(manager, "cortex_ingest_session", {
     session_id: sessionId,

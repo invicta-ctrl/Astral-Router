@@ -458,7 +458,7 @@ test("session-start injects compact handoff summary, warns on active lock collis
   }));
 
   const cli = resolve(import.meta.dir, "..", "src", "cli.ts");
-  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: dbPath };
+  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: dbPath, ASTRAL_CORTEX_SKIP_INGEST: "1" };
 
   try {
     const res = spawnSync(process.execPath, [cli, "session-start"], {
@@ -551,7 +551,7 @@ test("route hook priority-prepends [BUS:N unread] within 420 chars, emits on emp
   agentPost({ from: "claude-a", to: "agy", project_slug: "demo-bus", intent: "ping2", payload: { ok: 2 } }, busDb);
 
   const cli = resolve(import.meta.dir, "..", "src", "cli.ts");
-  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb };
+  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb, ASTRAL_CORTEX_SKIP_INGEST: "1" };
 
   try {
     // Rich prompt with 25 matching notes + skills: BUS prefix must stay intact at index 0, total <= 420 chars
@@ -661,7 +661,7 @@ test("session-start surfaces unread bus count and compact astral-backend delta w
   }));
 
   const cli = resolve(import.meta.dir, "..", "src", "cli.ts");
-  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb };
+  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb, ASTRAL_CORTEX_SKIP_INGEST: "1" };
 
   try {
     const res = spawnSync(process.execPath, [cli, "session-start"], {
@@ -743,7 +743,7 @@ test("H3 & H9: backend delta scrubs AWS/bare sk-/UNC/forward-slash/spaced Window
   db.close();
 
   const cli = resolve(import.meta.dir, "..", "src", "cli.ts");
-  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb };
+  const env = { ...process.env, ASTRAL_DATA: dataDir, ASTRAL_AI_SESSIONS_DIR: sessionsDir, ASTRAL_CORTEX_DB: cortexDb, ASTRAL_CORTEX_SKIP_INGEST: "1" };
 
   const awsKey = "AKIA" + "IOSFODNN7EXAMPLE";
   const bareSk = "sk-" + "1234567890abcdefghijklmnop";

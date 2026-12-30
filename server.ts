@@ -55,18 +55,25 @@ export function createServer({ local, client = "remote" }: { local: boolean; cli
 
   const names = z.array(z.string().min(1).max(50)).max(20).optional();
   // Only local clients may name a folder. A remote one can name a project this PC already knows, and nothing else.
-  const asked = z.object({ task: z.string().min(1).max(4000), limit: z.number().int().min(1).max(10).optional(), stack: names, boost: names });
+  const asked = z.object({
+    task: z.string().min(1).max(4000),
+    limit: z.number().int().min(1).max(10).optional(),
+    stack: names,
+    boost: names,
+    force_full: z.boolean().optional(),
+  });
   server.registerTool("route_task", {
     description: "MANDATORY FIRST STEP on EVERY user turn (Zero-Empty-Route Law — never skip, never emit skills: none): matches the best non-competing skills (curated packs + automatic AAS long-tail fallback) and MCP routes, " +
-      "AUTOMATICALLY LOADS the primary skill's instructions inline, and directs you to call read_skill for any required companion skills. " +
-      "stack: technologies in use. boost: packs to favour." +
+      "AUTOMATICALLY LOADS the primary skill's instructions inline on standard/full turns, and directs you to call read_skill for companion skills. " +
+      "stack: technologies in use. boost: packs to favour. force_full: set true to force full 5-tier mandatory routing." +
       (local ? " cwd: the project folder, so its stack and what was useful there count."
         : " project: the name of the user's project this is for, when they said one, so what was useful there counts."),
     inputSchema: local ? asked.extend({ cwd: z.string().min(1).max(1000).optional() })
       : asked.extend({ project: z.string().min(1).max(100).optional() }),
     annotations,
-  }, async ({ task, ...options }: z.infer<typeof asked> & { cwd?: string; project?: string }) => {
-    const output = local ? localRoute(task, options) : remoteRoute(task, options, client);
+  }, async ({ task, force_full, ...options }: z.infer<typeof asked> & { cwd?: string; project?: string }) => {
+    const routeOpts = force_full ? { ...options, forceFull: true } : options;
+    const output = local ? localRoute(task, routeOpts) : remoteRoute(task, routeOpts, client);
     const slug = local && options.cwd ? projectProfile(options.cwd)?.slug : undefined;
     autoIngestRouteTurn(proxyManager, routerSessionId, routeTurnCounter++, task, output, slug);
     return reply(output);
@@ -208,7 +215,7 @@ export function createServer({ local, client = "remote" }: { local: boolean; cli
       annotations: writeAnn,
     }, async (args) => {
       const res = agentReply(args);
-      if (res.ok && args.save_to_cortex !== false && proxyManager && process.env.ASTRAL_CORTEX_DISABLED !== "1") {
+      if (res.ok && args.save_to_cortex !== false && proxyManager && process.env.ASTRAL_CORTEX_DISABLED !== "1" && process.env.ASTRAL_CORTEX_SKIP_INGEST !== "1") {
         void proxyManager.use("astral-cortex", (c, opts) =>
           c.callTool({
             name: "cortex_ingest_session",

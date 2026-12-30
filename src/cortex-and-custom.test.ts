@@ -1,6 +1,17 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const __cortexDir = mkdtempSync(join(tmpdir(), "router-cortex-custom-test-"));
+const __prevCortex = { home: process.env.ASTRAL_CORTEX_HOME, skip: process.env.ASTRAL_CORTEX_SKIP_INGEST };
+process.env.ASTRAL_CORTEX_HOME = __cortexDir;
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
+afterAll(() => {
+  if (__prevCortex.home === undefined) delete process.env.ASTRAL_CORTEX_HOME; else process.env.ASTRAL_CORTEX_HOME = __prevCortex.home;
+  if (__prevCortex.skip === undefined) delete process.env.ASTRAL_CORTEX_SKIP_INGEST; else process.env.ASTRAL_CORTEX_SKIP_INGEST = __prevCortex.skip;
+  rmSync(__cortexDir, { recursive: true, force: true });
+});
 import { McpServer } from "@modelcontextprotocol/server";
 import { fsList, refresh } from "./catalog";
 import { routeText } from "./router";

@@ -17,11 +17,14 @@ export function resolveCortexDbPath(): string | null {
   if (process.env.ASTRAL_CORTEX_DB) {
     return existsSync(process.env.ASTRAL_CORTEX_DB) ? process.env.ASTRAL_CORTEX_DB : null;
   }
+  const explicitHome = (process.env.ASTRAL_CORTEX_HOME || "").trim();
+  if (process.env.ASTRAL_CORTEX_SKIP_INGEST === "1" && !explicitHome) {
+    return null;
+  }
   const localAppData = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
   const defaultDb = join(localAppData, "Astral", "Cortex", "index", "cortex.sqlite");
 
   // Explicit ASTRAL_CORTEX_HOME is strictly isolated: never fall back to the default live DB.
-  const explicitHome = (process.env.ASTRAL_CORTEX_HOME || "").trim();
   if (explicitHome) {
     const key = createHash("sha256").update(resolve(explicitHome).toLowerCase()).digest("hex").slice(0, 16);
     const hashedDb = join(localAppData, "Astral", "Cortex", "index", key, "cortex.sqlite");

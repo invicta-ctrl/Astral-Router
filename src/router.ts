@@ -2,7 +2,8 @@
 // complementary synergy chains, and subagent role delegation (0 LLM calls).
 import { getAasRareStats, getCachedSkillDf, hasAasKeyWord, hasCustomSkills, readSkill, refresh, searchLongtail, type Skill, skills, version, words } from "./catalog";
 import { areOverlapping, type CandidateMatch, differentiateCandidates, hasBoundedToken } from "./differentiation";
-import { resolveMandatorySlugs, TIER2_CATEGORY_FLOOR } from "./hierarchy";
+import { classifyRoutingDepth, type InvocationStyle, resolveMandatorySlugs, type RoutingDepth, type RoutingDepthDecision, TIER2_CATEGORY_FLOOR } from "./hierarchy";
+export { classifyRoutingDepth, type InvocationStyle, type RoutingDepth, type RoutingDepthDecision };
 import { readToolFriction } from "./learn";
 import { type ServerConfig, servers as defaultServers } from "./packs";
 import { type Manifest, readManifest } from "./proxy/manifest";
@@ -300,12 +301,14 @@ export type RouteOptions = {
   /** Skills opened together again and again: offered beside the picks, never picked for it. */
   partners?: Map<string, string[]>;
   learned?: Map<string, Learned>;
-  onPick?: (chosen: Skill[], meta?: { hasDirectMatch: boolean }) => void;
+  onPick?: (chosen: Skill[], meta?: { hasDirectMatch: boolean; depth?: RoutingDepth; categories?: string[] }) => void;
   /** Optional overrides for manifest-driven MCP matching (defaults to packs.json + tool-manifest.json). */
   mcpServers?: Record<string, Pick<ServerConfig, "description">>;
   manifest?: Manifest;
   /** Auto-inline the primary matched skill's instructions inside routeText() (default: true). */
   inlinePrimary?: boolean;
+  /** Force full 5-tier mandatory routing regardless of prompt complexity. */
+  forceFull?: boolean;
 };
 
 const askedWords = (text: string) => words(SAME.reduce((t, [from, to]) => t.replace(from, to), text));
@@ -599,7 +602,17 @@ function pick(task: string, options: RouteOptions) {
     }
   }
 
-  options.onPick?.(chosen, { hasDirectMatch });
+  const depthDecision = classifyRoutingDepth(task, categories, hasDirectMatch, { forceFull: options.forceFull });
+  if (depthDecision.depth === "light") {
+    const generalFallback = TIER2_CATEGORY_FLOOR.general!
+      .map((slug) => skills.get(slug))
+      .filter((s): s is Skill => Boolean(s));
+    if (generalFallback.length) {
+      chosen.length = 0;
+      chosen.push(...generalFallback.slice(0, Math.max(1, max)));
+    }
+  }
+  options.onPick?.(chosen, { hasDirectMatch, depth: depthDecision.depth, categories });
 
   const chosenSet = new Set(chosen.map((s) => s.slug));
   const activeDiffNotes = differentiationNotes.filter((n) => chosenSet.has(n.winner)).slice(0, 4);
@@ -608,7 +621,7 @@ function pick(task: string, options: RouteOptions) {
   const tied = chosen.flatMap((c) => options.partners?.get(c.slug) ?? []).flatMap((slug) => skills.get(slug) ?? [])
     .filter((s) => !s.explicit && !chosen.includes(s) && !chosen.some((c) => competes(c, s))).slice(0, 2);
   const also = [...new Set([...tied, ...twins, ...suppressedSkills, ...rest])].filter((s) => !chosen.includes(s)).slice(0, 3);
-  return { chosen, also, categories, hasDirectMatch, differentiationNotes: activeDiffNotes };
+  return { chosen, also, categories, hasDirectMatch, differentiationNotes: activeDiffNotes, depthDecision };
 }
 
 /** Deterministic per-subagent skill assignments so each delegated agent loads only its own scoped skills. */
@@ -784,8 +797,23 @@ function inlineSkillBlock(skillPath: string, totalLines?: number): string | null
 }
 
 export function routeText(task: string, options: RouteOptions = {}) {
-  const { chosen, also, categories, hasDirectMatch, differentiationNotes } = pick(task, options);
+  const { chosen, also, categories, hasDirectMatch, differentiationNotes, depthDecision } = pick(task, options);
   const mcpMatches = matchMcpServers(task, categories, options);
+  const domainTools = detectDomainTools(task);
+  const effectiveDepth: RoutingDepthDecision =
+    !options.forceFull && depthDecision.depth === "light" && (mcpMatches.length > 0 || domainTools.length > 0)
+      ? { depth: "standard", invocation: "standard", inlinePrimary: true, reason: "named MCP or built-in tool" }
+      : depthDecision;
+
+  if (effectiveDepth.depth === "light") {
+    if (!chosen.length) {
+      return `[Astral Router | depth: light | invocation: advisory | categories: ${categories.join(", ") || "general"}]\n\nNo skill packs are installed, so nothing can be routed. Run: bun run add check`;
+    }
+    const pickSlugs = chosen.map((s) => s.slug);
+    const catLabel = categories.join(", ") || "general";
+    const header = `[Astral Router | depth: light | invocation: advisory | categories: ${catLabel} | picks: ${pickSlugs.join(", ")}]`;
+    return `${header}\n\nAdvisory (light): optional skills available if needed: ${pickSlugs.slice(0, 3).join(", ")}. Answer directly unless deeper workflow is needed.`;
+  }
 
   // Automatic AAS long-tail fallback when curated primary packs had no direct match on a non-categorized niche query.
   // Only search AAS when the prompt contains a meaningful non-conversation term (>= 4 chars) so small talk ("hi", "ok")
@@ -826,23 +854,27 @@ export function routeText(task: string, options: RouteOptions = {}) {
     ? [...aasFallback.map((a) => a.path), ...chosen.map((s) => s.slug)]
     : chosen.map((s) => s.slug);
 
+  const shouldInline = effectiveDepth.inlinePrimary && options.inlinePrimary !== false;
   const mcpTag = mcpMatches.length ? ` | mcps: ${mcpMatches.map((m) => m.server).join(", ")}` : "";
-  const autoTag = options.inlinePrimary !== false ? ` | auto_loaded: ${primaryPath}` : "";
-  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${pickSlugs.join(", ")}${autoTag}${mcpTag}]`;
+  const autoTag = shouldInline ? ` | auto_loaded: ${primaryPath}` : "";
+  const header = `[Astral Router | depth: ${effectiveDepth.depth} | invocation: ${effectiveDepth.invocation} | categories: ${categories.join(", ") || "general"} | picks: ${pickSlugs.join(", ")}${autoTag}${mcpTag}]`;
 
   const blocks: string[] = [header];
 
   // Auto-load the #1 matched skill directly inline so NO MCP client can skip using a skill.
-  if (options.inlinePrimary !== false) {
+  if (shouldInline) {
     const inlined = inlineSkillBlock(primaryPath, primarySkill?.lines);
     if (inlined) blocks.push(inlined);
   }
 
-  // Remaining companion skills are REQUIRED (not optional suggestions).
+  // Remaining companion skills: mandatory in full depth, helpful companions in standard depth.
   const companions = useAasPrimary ? chosen : chosen.slice(1);
   if (companions.length) {
+    const heading = effectiveDepth.depth === "full"
+      ? "## REQUIRED COMPANION SKILLS — CALL read_skill NOW BEFORE EDITING OR ANSWERING:"
+      : "## COMPANION SKILLS (load with read_skill if helpful):";
     blocks.push(
-      `## REQUIRED COMPANION SKILLS — CALL read_skill NOW BEFORE EDITING OR ANSWERING:\n` +
+      `${heading}\n` +
       companions.map((s) => [
         `- ${s.slug} (${s.source}, ${s.lines} lines)${often(s)}`,
         `  ${s.description.length > 200 ? s.description.slice(0, 197) + "..." : s.description}`,
@@ -852,14 +884,17 @@ export function routeText(task: string, options: RouteOptions = {}) {
     );
   }
   if (useAasPrimary && aasFallback.length > 1) {
+    const heading = effectiveDepth.depth === "full"
+      ? "## REQUIRED COMPANION SKILLS (AAS LONG-TAIL) — CALL read_skill NOW:"
+      : "## COMPANION SKILLS (AAS LONG-TAIL):";
     blocks.push(
-      `## REQUIRED COMPANION SKILLS (AAS LONG-TAIL) — CALL read_skill NOW:\n` +
+      `${heading}\n` +
       aasFallback.slice(1).map((a) => `- ${a.path}: ${a.summary}\n  read_skill path: ${a.path}`).join("\n"),
     );
   }
 
   // Preserve primary metadata line when inlinePrimary is disabled (e.g. compact callers).
-  if (options.inlinePrimary === false && chosen.length) {
+  if (!shouldInline && chosen.length) {
     blocks.push(...chosen.map((s) => [
       `${s.slug} (${s.source}, ${s.lines} lines)${often(s)}`,
       `  ${s.description.length > 200 ? s.description.slice(0, 197) + "..." : s.description}`,
@@ -906,7 +941,7 @@ export function routeText(task: string, options: RouteOptions = {}) {
       `  Use call_bundled_tool(server: "${m.server}", ${toolHint}, args: ...) directly.${frictionNote}`,
     );
   }
-  for (const dt of detectDomainTools(task)) {
+  for (const dt of domainTools) {
     blocks.push(`Built-in tool (${dt.tool}): ${dt.reason}`);
   }
   if (also.length) blocks.push(`Also available: ${also.map((s) => s.slug).join(", ")}`);

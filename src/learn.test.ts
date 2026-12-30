@@ -18,7 +18,14 @@ import { save, search } from "./memory/store";
 import { route, type RouteOptions, routeText, taskWords } from "./router";
 
 const root = mkdtempSync(join(tmpdir(), "astral-learn-"));
-const before = { custom: process.env.CUSTOM_SKILLS_ROOT, data: process.env.ASTRAL_DATA, learning: process.env.ASTRAL_LEARNING };
+const before = {
+  custom: process.env.CUSTOM_SKILLS_ROOT,
+  data: process.env.ASTRAL_DATA,
+  learning: process.env.ASTRAL_LEARNING,
+  cortexHome: process.env.ASTRAL_CORTEX_HOME,
+  cortexSkip: process.env.ASTRAL_CORTEX_SKIP_INGEST,
+  sessions: process.env.ASTRAL_AI_SESSIONS_DIR,
+};
 for (const [name, about] of [
   ["zorb-widget", "Calibrate zorbflux gaskets"],
   ["plinth-gadget", "Polish zorbflux gaskets"],
@@ -28,6 +35,9 @@ for (const [name, about] of [
   writeFileSync(join(root, "custom", name!, "SKILL.md"), `---\ndescription: ${about}\n---\nsteps\n`);
 }
 process.env.CUSTOM_SKILLS_ROOT = join(root, "custom");
+process.env.ASTRAL_CORTEX_HOME = join(root, "cortex-home");
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
+process.env.ASTRAL_AI_SESSIONS_DIR = join(root, "ai-sessions");
 delete process.env.ASTRAL_LEARNING;
 
 let count = 0;
@@ -39,7 +49,14 @@ beforeEach(() => {
 });
 afterAll(() => {
   closeDb();
-  for (const [key, value] of [["CUSTOM_SKILLS_ROOT", before.custom], ["ASTRAL_DATA", before.data], ["ASTRAL_LEARNING", before.learning]]) {
+  for (const [key, value] of [
+    ["CUSTOM_SKILLS_ROOT", before.custom],
+    ["ASTRAL_DATA", before.data],
+    ["ASTRAL_LEARNING", before.learning],
+    ["ASTRAL_CORTEX_HOME", before.cortexHome],
+    ["ASTRAL_CORTEX_SKIP_INGEST", before.cortexSkip],
+    ["ASTRAL_AI_SESSIONS_DIR", before.sessions],
+  ]) {
     if (value === undefined) delete process.env[key!];
     else process.env[key!] = value;
   }

@@ -18,6 +18,10 @@ import { closeDb, db } from "./memory/db";
 const root = mkdtempSync(join(tmpdir(), "astral-bandit-"));
 const prevData = process.env.ASTRAL_DATA;
 const prevLearning = process.env.ASTRAL_LEARNING;
+const prevCortexHome = process.env.ASTRAL_CORTEX_HOME;
+const prevCortexSkip = process.env.ASTRAL_CORTEX_SKIP_INGEST;
+process.env.ASTRAL_CORTEX_HOME = join(root, "cortex-home");
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
 
 const DAY_MS = 86_400_000;
 const T0 = Date.UTC(2026, 0, 1);
@@ -39,6 +43,10 @@ afterAll(() => {
   else process.env.ASTRAL_DATA = prevData;
   if (prevLearning === undefined) delete process.env.ASTRAL_LEARNING;
   else process.env.ASTRAL_LEARNING = prevLearning;
+  if (prevCortexHome === undefined) delete process.env.ASTRAL_CORTEX_HOME;
+  else process.env.ASTRAL_CORTEX_HOME = prevCortexHome;
+  if (prevCortexSkip === undefined) delete process.env.ASTRAL_CORTEX_SKIP_INGEST;
+  else process.env.ASTRAL_CORTEX_SKIP_INGEST = prevCortexSkip;
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 

@@ -8,6 +8,9 @@ import { childEnv, createManager, type Manager, type ServerDef } from "./manager
 import { registerProxy } from "./register";
 
 const dir = mkdtempSync(join(tmpdir(), "proxy-test-"));
+const __prevCortex = { home: process.env.ASTRAL_CORTEX_HOME, skip: process.env.ASTRAL_CORTEX_SKIP_INGEST };
+process.env.ASTRAL_CORTEX_HOME = join(dir, "cortex-home");
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
 const log = join(dir, "starts.log");
 const FIXTURE = join(import.meta.dir, "fixture-server.ts");
 const def = (extra: Partial<ServerDef> = {}): ServerDef =>
@@ -22,6 +25,8 @@ function manager(defs: Record<string, ServerDef> = { fx: def() }) {
 }
 afterAll(async () => {
   await Promise.all(managers.map((m) => m.stopAll()));
+  if (__prevCortex.home === undefined) delete process.env.ASTRAL_CORTEX_HOME; else process.env.ASTRAL_CORTEX_HOME = __prevCortex.home;
+  if (__prevCortex.skip === undefined) delete process.env.ASTRAL_CORTEX_SKIP_INGEST; else process.env.ASTRAL_CORTEX_SKIP_INGEST = __prevCortex.skip;
   rmSync(dir, { recursive: true, force: true });
 });
 

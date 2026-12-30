@@ -1,6 +1,19 @@
-import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { afterAll, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const __cortexDir = mkdtempSync(join(tmpdir(), "router-server-test-cortex-"));
+const __prevCortex = { home: process.env.ASTRAL_CORTEX_HOME, skip: process.env.ASTRAL_CORTEX_SKIP_INGEST, data: process.env.ASTRAL_DATA };
+process.env.ASTRAL_CORTEX_HOME = __cortexDir;
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
+afterAll(() => {
+  if (__prevCortex.home === undefined) delete process.env.ASTRAL_CORTEX_HOME; else process.env.ASTRAL_CORTEX_HOME = __prevCortex.home;
+  if (__prevCortex.skip === undefined) delete process.env.ASTRAL_CORTEX_SKIP_INGEST; else process.env.ASTRAL_CORTEX_SKIP_INGEST = __prevCortex.skip;
+  if (__prevCortex.data === undefined) delete process.env.ASTRAL_DATA; else process.env.ASTRAL_DATA = __prevCortex.data;
+  rmSync(__cortexDir, { recursive: true, force: true });
+});
+
 import { aas, createServer, fsList, lookupRef, readSkill, refs, route, searchLongtail, skills } from "./server";
 
 const body = (result: string) => result.slice(result.indexOf("\n") + 1);

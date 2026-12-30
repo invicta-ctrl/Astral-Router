@@ -1,6 +1,17 @@
-// Deterministic routing accuracy benchmark, 5-tier hierarchy, differentiation & zero-empty-route audit (0 LLM calls).
+// Deterministic routing accuracy benchmark, 5-tier hierarchy, routing depth, differentiation & zero-empty-route audit (0 LLM calls).
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const __auditCortexDir = mkdtempSync(join(tmpdir(), "router-audit-cortex-"));
+process.env.ASTRAL_CORTEX_HOME = __auditCortexDir;
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
+process.on("exit", () => {
+  try { rmSync(__auditCortexDir, { recursive: true, force: true }); } catch { /* ignore */ }
+});
+
 import { skills } from "../src/catalog";
-import { TIER1_MANDATORY_CODING, verifyHierarchyIntegrity } from "../src/hierarchy";
+import { type RoutingDepth, TIER1_MANDATORY_CODING, verifyHierarchyIntegrity } from "../src/hierarchy";
 import { route, routeText, SUGGEST } from "../src/router";
 import { CONFLICT_GROUPS } from "../src/synergies";
 import { HELD, score, TUNE } from "./routing-cases";
@@ -13,6 +24,7 @@ type Case = {
   expectSubagents?: string[];
   expectBridge?: boolean;
   expectDifferentiation?: boolean;
+  expectDepth?: RoutingDepth;
 };
 
 const CASES: Case[] = [
@@ -20,16 +32,19 @@ const CASES: Case[] = [
     name: "Focused doc task stays lean",
     task: "create a docx report",
     mustInclude: ["docx"],
+    expectDepth: "standard",
   },
   {
-    name: "Zero-empty-route on trivial greeting",
+    name: "Zero-empty-route on trivial greeting (light advisory)",
     task: "hi",
     mustInclude: ["contrarian", "grug-brain-skill", "verification-before-completion"],
+    expectDepth: "light",
   },
   {
     name: "Zero-empty-route on explanatory Taglish question",
     task: "ano ang idempotency sa distributed systems?",
     mustInclude: ["teach", "contrarian", "grug-brain-skill", "verification-before-completion"],
+    expectDepth: "standard",
   },
   {
     name: "Tier 1 mandatory coding & writer skills on architecture/coding task",
@@ -118,7 +133,14 @@ for (const c of CASES) {
 
   if (picks.length === 0) errors.push("empty route (violates Zero-Empty-Route law)");
   if (text.includes("No skill matches") || text.includes("picks: none")) errors.push("routeText emitted empty/none dead-end");
-  if (!text.includes("auto_loaded:")) errors.push("missing auto_loaded primary skill");
+  if (c.expectDepth === "light") {
+    if (!text.includes("depth: light | invocation: advisory")) errors.push("missing light advisory header");
+    if (text.includes("auto_loaded:")) errors.push("light prompt must not auto-inline skill");
+    if (/MANDATORY|CALL read_skill NOW|call route_task BEFORE acting/i.test(text)) errors.push("light prompt emitted imperative banner");
+  } else {
+    if (c.expectDepth && !text.includes(`depth: ${c.expectDepth}`)) errors.push(`expected depth: ${c.expectDepth}`);
+    if (!text.includes("auto_loaded:")) errors.push("missing auto_loaded primary skill");
+  }
 
   for (const req of c.mustInclude) {
     if (!picks.includes(req)) errors.push(`missing "${req}"`);

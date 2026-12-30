@@ -111,24 +111,39 @@ async function route(prompt: string, cwd: string) {
   const count = readingOff ? 0 : (cortex.available && cortex.count > 0 ? cortex.count : (storeMod ? storeMod.countRelevant(text, project?.slug) : 0));
   const unread = readingOff ? 0 : countBusUnread(project?.slug);
   let slugs: string[] = [];
+  let bareSlugs: string[] = [];
+  const picked: { depth: "light" | "standard" | "full" } = { depth: "standard" };
   // a bare name says too little to be opened: a few words of what the skill is for go with it
   const gist = (about: string) => (about.length > 70 ? about.slice(0, 70).replace(/\s+\S*$/, "") + "..." : about).replace(/[;()]/g, ",");
   if (routerMod && learnMod) {
     try {
       const { route: find, SUGGEST } = routerMod;
       const { learnedRoute } = learnMod;
-      const options = { ...SUGGEST, stack: project?.stack, boost: project?.preferredPacks };
+      const options = {
+        ...SUGGEST,
+        stack: project?.stack,
+        boost: project?.preferredPacks,
+        onPick: (_chosen: unknown, meta?: { depth?: "light" | "standard" | "full" }) => {
+          if (meta?.depth) picked.depth = meta.depth;
+        },
+      };
       const found = learnedRoute(text, options, project, "hook", (o: unknown) => find(text, o));
+      bareSlugs = found.slice(0, SUGGEST.limit).map((s: { slug: string }) => s.slug);
       slugs = found.slice(0, SUGGEST.limit).map((s: { slug: string; description: string }) => `${s.slug} (${gist(s.description)})`);
     } catch {
       // no router, no suggestion
     }
   }
-  const parts = [
-    slugs.length && `MANDATORY skills that fit: ${slugs.join(", ")} — call route_task BEFORE acting`,
-    count && `${count > 20 ? "20+" : count} relevant stored note${count === 1 ? "" : "s"} (memory_search)`,
-  ].filter(Boolean);
-  const body = parts.length ? `Astral Router: ${parts.join("; ")}.` : "";
+  const noteHint = count ? `${count > 20 ? "20+" : count} relevant stored note${count === 1 ? "" : "s"} (memory_search)` : "";
+  const body = picked.depth === "light" && bareSlugs.length
+    ? `Astral Router (advisory/light): optional fallback [${bareSlugs[0]}] — answer directly.${noteHint ? ` ${noteHint}.` : ""}`
+    : (() => {
+        const parts = [
+          slugs.length && `MANDATORY skills that fit: ${slugs.join(", ")} — call route_task BEFORE acting`,
+          noteHint,
+        ].filter(Boolean);
+        return parts.length ? `Astral Router: ${parts.join("; ")}.` : "";
+      })();
   if (unread > 0) {
     const prefix = `[BUS:${unread} unread -> call agent_inbox] `;
     if (!body) return prefix.trimEnd();

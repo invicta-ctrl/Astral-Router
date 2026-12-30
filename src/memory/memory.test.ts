@@ -19,8 +19,15 @@ beforeEach(() => {
   process.env.ASTRAL_DATA = join(base, "data");
 });
 // The hooks also read this PC's own Cortex notes and agent bus: what is in them today must not decide a test.
-const live = { ASTRAL_CORTEX_DB: process.env.ASTRAL_CORTEX_DB, ASTRAL_AI_SESSIONS_DIR: process.env.ASTRAL_AI_SESSIONS_DIR };
+const live = {
+  ASTRAL_CORTEX_DB: process.env.ASTRAL_CORTEX_DB,
+  ASTRAL_CORTEX_HOME: process.env.ASTRAL_CORTEX_HOME,
+  ASTRAL_CORTEX_SKIP_INGEST: process.env.ASTRAL_CORTEX_SKIP_INGEST,
+  ASTRAL_AI_SESSIONS_DIR: process.env.ASTRAL_AI_SESSIONS_DIR,
+};
 process.env.ASTRAL_CORTEX_DB = join(root, "no-cortex.sqlite");
+process.env.ASTRAL_CORTEX_HOME = join(root, "cortex-home");
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
 process.env.ASTRAL_AI_SESSIONS_DIR = join(root, "no-sessions");
 afterAll(() => {
   closeDb();
@@ -362,11 +369,14 @@ test("cli: hooks print context and a short route line, and never fail", async ()
   expect(routed.out.trim().length).toBeLessThanOrEqual(420);
   const unrelated = JSON.stringify({ cwd: app, prompt: "please redesign the webhook dashboard page colours" });
   expect((await hook(["route"], unrelated)).out).not.toContain("stored note"); // a skill hint is fine
-  // Valid short prompt still receives mandatory skills under Zero-Empty-Route law
+  // Valid short prompt still receives advisory/light fallback under Zero-Empty-Route law
   const shortPrompt = await hook(["route"], JSON.stringify({ cwd: app, prompt: "yes do it" }));
   expect(shortPrompt.code).toBe(0);
   // CI checks out this repo without the skill packs, so there is nothing to suggest there
-  if ((await import("../catalog")).skills.has("contrarian")) expect(shortPrompt.out).toContain("MANDATORY skills that fit:");
+  if ((await import("../catalog")).skills.has("contrarian")) {
+    expect(shortPrompt.out).toContain("advisory/light");
+    expect(shortPrompt.out).not.toContain("MANDATORY skills that fit:");
+  }
   // Slash commands, empty prompts, system echoes, and invalid JSON remain silent
   for (const stdin of [
     JSON.stringify({ cwd: app, prompt: "/help" }),

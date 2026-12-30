@@ -352,6 +352,7 @@ export function learnedRoute<T>(
     onPick: (chosen, meta) => {
       offered = chosen.map((s) => s.slug);
       if (meta) hasDirectMatch = meta.hasDirectMatch;
+      options.onPick?.(chosen, meta);
     },
   });
   const loggedOffered = hasDirectMatch ? offered : [];

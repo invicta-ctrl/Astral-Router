@@ -1,6 +1,6 @@
 // Writes only inside a fresh temporary folder: PACKS_ROOT may be a copy that is in use, so it is only read.
-import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { afterAll, expect, test } from "bun:test";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run, unpinned } from "../scripts/add";
@@ -10,6 +10,14 @@ import { route, routeText, SUGGEST, taskWords } from "./router";
 import { HELD, score, TUNE } from "../scripts/routing-cases";
 
 const tmp = mkdtempSync(join(tmpdir(), "astral-"));
+const __prevCortex = { home: process.env.ASTRAL_CORTEX_HOME, skip: process.env.ASTRAL_CORTEX_SKIP_INGEST };
+process.env.ASTRAL_CORTEX_HOME = join(tmp, "cortex-home");
+process.env.ASTRAL_CORTEX_SKIP_INGEST = "1";
+afterAll(() => {
+  if (__prevCortex.home === undefined) delete process.env.ASTRAL_CORTEX_HOME; else process.env.ASTRAL_CORTEX_HOME = __prevCortex.home;
+  if (__prevCortex.skip === undefined) delete process.env.ASTRAL_CORTEX_SKIP_INGEST; else process.env.ASTRAL_CORTEX_SKIP_INGEST = __prevCortex.skip;
+  rmSync(tmp, { recursive: true, force: true });
+});
 // Routing is checked among the stock packs, so that adding a skill or a pack cannot fail an update.
 const STOCK = ["gstack", "mstack", "pstack", "superpowers", "ecc", "addyosmani", "anthropics", "ui-ux-pro-max", "taste-skill", "ponytail", "caveman"];
 const first = (task: string) => route(task, { limit: 10 }).filter((s) => STOCK.includes(s.source)).slice(0, 2).map((s) => s.slug);
