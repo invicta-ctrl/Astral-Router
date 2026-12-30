@@ -21,7 +21,7 @@ test("routing", () => {
   expect(["taste-skill", "ui-ux-pro-max"]).toContain(slugs("design a landing page")[0]!);
   expect(slugs("review this diff")).not.toContain("caveman-review");
   expect(slugs("caveman mode please")).toContain("caveman");
-  expect(route("zzzz qqqq")).toEqual([]);
+  expect(route("zzzz qqqq").map((s) => s.slug)).toEqual(["contrarian", "grug-brain-skill", "verification-before-completion"]);
   for (const s of route("free programming books and cheatsheets", { limit: 10 })) expect(s.slug in Object.fromEntries(refs)).toBe(false);
 });
 

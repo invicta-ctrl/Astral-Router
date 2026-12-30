@@ -130,18 +130,25 @@ export const HELD: Case[] = [
   { task: "is it done yet or are you still working on it", want: [] },
 ];
 
+const GENERAL_FLOOR = new Set(["contrarian", "grug-brain-skill", "verification-before-completion", "teach"]);
+
 /** How often a skill that fits is suggested for everyday requests, as the prompt hook does it, and found by route_task. */
 export function score(cases: Case[]) {
   const real = cases.filter((c) => c.want.length);
   const suggested = (c: Case) => route(c.task, SUGGEST).map((s) => s.slug);
   const fits = (c: Case, slugs: string[]) => slugs.some((s) => c.want.includes(s));
+  const smallTalkCases = cases.filter((c) => !c.want.length);
   return {
     total: real.length,
     first: real.filter((c) => fits(c, suggested(c).slice(0, 1))).length,
     suggested: real.filter((c) => fits(c, suggested(c))).length,
     routed: real.filter((c) => fits(c, route(c.task).map((s) => s.slug))).length,
     shown: real.reduce((n, c) => n + suggested(c).length, 0) / real.length,
-    smallTalk: cases.length - real.length,
-    quiet: cases.filter((c) => !c.want.length && !suggested(c).length).length,
+    smallTalk: smallTalkCases.length,
+    generalFloored: smallTalkCases.filter((c) => {
+      const picks = suggested(c);
+      return picks.length > 0 && picks.every((s) => GENERAL_FLOOR.has(s));
+    }).length,
+    zeroEmpty: cases.filter((c) => route(c.task).length > 0).length,
   };
 }

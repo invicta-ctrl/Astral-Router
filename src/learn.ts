@@ -46,7 +46,7 @@ interface LearnCache {
   taken: Set<string>;
   readInverted: Map<string, Event[]>;
   routeInverted: Map<string, Event[]>;
-  partnersTies: Map<string, { weight: number; at: number }>;
+  partnersTies: Map<string, { weight: number; at: number }> | null;
 }
 let cache: LearnCache | null = null;
 let cacheHits = 0;
@@ -106,8 +106,7 @@ function getLearnCache(d: ReturnType<typeof store>): LearnCache {
   for (const e of reads) if (e.words && e.skills) indexEventWords(readInverted, e);
   const routeInverted = new Map<string, Event[]>();
   for (const e of routes) indexEventWords(routeInverted, e);
-  const partnersTies = buildPartnerTies([...reads].reverse());
-  cache = { dbKey, lastId: maxId, lastOutcomeId: maxOutcomeId, reads, routes, outcomes, taken, readInverted, routeInverted, partnersTies };
+  cache = { dbKey, lastId: maxId, lastOutcomeId: maxOutcomeId, reads, routes, outcomes, taken, readInverted, routeInverted, partnersTies: null };
   return cache;
 }
 
@@ -311,6 +310,7 @@ export function adjustments(asked: string[], project: Profile | undefined, now =
 /** Per skill, the skills opened with it again and again, the strongest first. */
 export function partners(now = Date.now()) {
   const c = getLearnCache(store());
+  c.partnersTies ??= buildPartnerTies([...c.reads].reverse());
   const left = (t: { weight: number; at: number } | undefined, at: number) => (t ? t.weight * fade(at - t.at) : 0);
   const found = new Map<string, string[]>();
   for (const [key, tie] of [...c.partnersTies].filter(([, t]) => left(t, now) >= TIED).sort((a, b) => left(b[1], now) - left(a[1], now) || a[0].localeCompare(b[0]))) {
@@ -328,14 +328,19 @@ export function learnedRoute<T>(
   const asked = quietly(() => taskWords(task));
   if (!asked) return run(options);
   let offered: string[] = [];
+  let hasDirectMatch = true;
   const result = run({
     ...options,
     learned: quietly(() => adjustments(asked, project, now)),
-    partners: quietly(() => partners(now)),
-    onPick: (chosen) => (offered = chosen.map((s) => s.slug)),
+    ...(via === "tool" ? { partners: quietly(() => partners(now)) } : {}),
+    onPick: (chosen, meta) => {
+      offered = chosen.map((s) => s.slug);
+      if (meta) hasDirectMatch = meta.hasDirectMatch;
+    },
   });
-  quietly(() => recordRoute(asked, project, offered, via, now));
-  picked?.(asked, offered);
+  const loggedOffered = hasDirectMatch ? offered : [];
+  quietly(() => recordRoute(asked, project, loggedOffered, via, now));
+  picked?.(asked, loggedOffered);
   return result;
 }
 

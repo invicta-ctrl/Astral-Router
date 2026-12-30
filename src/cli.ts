@@ -70,9 +70,9 @@ async function readBackendDelta(activeSlug?: string): Promise<string | null> {
 
 async function route(prompt: string, cwd: string) {
   const text = prompt.trim();
-  // short replies ("yes do it") and slash commands need no routing
-  if (text.length < 12 || text.split(/\s+/).length < 3 || text.startsWith("/")) return "";
-  // reports from subagents and background tasks arrive as prompts too, but nobody typed them
+  // Skip ONLY empty input, slash commands, and internal system/subagent echoes.
+  // Short valid prompts ("hi", "explain mutexes", "quick sanity check") still receive mandatory skills.
+  if (!text || text.startsWith("/")) return "";
   if (/<(task-notification|agent-message|cross-session-message|ci-monitor-event|side-sessions-event)\b|\[SYSTEM NOTIFICATION/.test(text)) return "";
   const { registerProject } = await import("./memory/projects");
   const { countRelevant } = await import("./memory/store");

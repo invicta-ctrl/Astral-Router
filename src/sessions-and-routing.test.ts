@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { detectCategories, route, routeText } from "./router";
@@ -228,12 +228,16 @@ test("widened category classifier avoids false general on coding, security, revi
   expect(detectCategories("Implement a helper function to optimize script hooks")).toContain("coding");
 });
 
-test("routeText caps picks at <=5, auto-inlines the primary skill, mandates companion read_skill, and falls back to AAS long-tail", () => {
+test("routeText enforces 5-tier hierarchy, auto-inlines the primary skill, mandates companion read_skill, and falls back to AAS long-tail", () => {
   const complexTask =
     "Widen category classifier, improve skill selection, fix security leak, and make route_task auto-inline primary skill instructions for any MCP client agent";
   const picked = route(complexTask);
-  expect(picked.length).toBeGreaterThan(0);
-  expect(picked.length).toBeLessThanOrEqual(5);
+  expect(picked.length).toBeGreaterThanOrEqual(5);
+  expect(picked.length).toBeLessThanOrEqual(14);
+  const pickedSlugs = picked.map((s) => s.slug);
+  expect(pickedSlugs).toEqual(
+    expect.arrayContaining(["improve-codebase-architecture", "software-architecture", "grug-brain-skill", "contrarian", "subagent-driven-development", "security-review"]),
+  );
 
   const out = routeText(complexTask);
   expect(out).not.toContain("categories: general");
@@ -513,6 +517,9 @@ test("route hook priority-prepends [BUS:N unread] within 420 chars, emits on emp
   const cortexDb = join(dir, "cortex.sqlite");
   mkdirSync(join(repoDir, ".git"), { recursive: true });
   mkdirSync(dataDir, { recursive: true });
+  // Start the hook with the catalog cache it has in real use: scanning every pack anew takes seconds on a busy PC.
+  const warm = join(import.meta.dir, "..", "data", "catalog-cache.json");
+  if (existsSync(warm)) copyFileSync(warm, join(dataDir, "catalog-cache.json"));
   mkdirSync(join(sessionsDir, "bus"), { recursive: true });
 
   const db = new Database(cortexDb);
@@ -562,14 +569,17 @@ test("route hook priority-prepends [BUS:N unread] within 420 chars, emits on emp
     expect(longOut.length).toBeLessThanOrEqual(420);
     expect(longOut).toContain("Astral Router:");
 
-    // Unmatched prompt still emits [BUS:2 unread -> call agent_inbox]
+    // Unmatched prompt still priority-prepends [BUS:2 unread -> call agent_inbox] and appends Zero-Empty-Route floor skills within 420 chars
     const emptyMatchRes = spawnSync(process.execPath, [cli, "route"], {
       input: JSON.stringify({ cwd: repoDir, prompt: "zzzqxjklmnop vvvwrstuvwxyz bbbccddeeffg" }),
       encoding: "utf8",
       env,
     });
     expect(emptyMatchRes.status).toBe(0);
-    expect(emptyMatchRes.stdout.trim()).toBe("[BUS:2 unread -> call agent_inbox]");
+    const emptyOut = emptyMatchRes.stdout.trim();
+    expect(emptyOut.startsWith("[BUS:2 unread -> call agent_inbox]")).toBe(true);
+    expect(emptyOut.length).toBeLessThanOrEqual(420);
+    expect(emptyOut).toContain("MANDATORY skills that fit:");
 
     // reading_off=true fails closed: no BUS prefix and no stored notes count
     const db2 = new Database(cortexDb);

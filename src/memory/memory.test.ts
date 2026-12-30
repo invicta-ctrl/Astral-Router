@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
@@ -18,9 +18,17 @@ beforeEach(() => {
   mkdirSync(base);
   process.env.ASTRAL_DATA = join(base, "data");
 });
+// The hooks also read this PC's own Cortex notes and agent bus: what is in them today must not decide a test.
+const live = { ASTRAL_CORTEX_DB: process.env.ASTRAL_CORTEX_DB, ASTRAL_AI_SESSIONS_DIR: process.env.ASTRAL_AI_SESSIONS_DIR };
+process.env.ASTRAL_CORTEX_DB = join(root, "no-cortex.sqlite");
+process.env.ASTRAL_AI_SESSIONS_DIR = join(root, "no-sessions");
 afterAll(() => {
   closeDb();
   delete process.env.ASTRAL_DATA;
+  for (const [key, value] of Object.entries(live)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
@@ -333,6 +341,9 @@ test("cli: hooks print context and a short route line, and never fail", async ()
   const app = project("cli-app", { "package.json": "{}" });
   note("webhook secret", "the webhook secret is read from the env file", app);
   const cli = join(import.meta.dir, "..", "cli.ts");
+  // Start the hook with the catalog cache it has in real use: scanning every pack anew can take a minute on a busy PC.
+  const warm = join(import.meta.dir, "..", "..", "data", "catalog-cache.json");
+  if (existsSync(warm)) copyFileSync(warm, join(base, "data", "catalog-cache.json"));
   const hook = async (args: string[], stdin = "") => {
     const started = performance.now();
     const result = await finish(spawn([cli, ...args], stdin));
@@ -348,11 +359,23 @@ test("cli: hooks print context and a short route line, and never fail", async ()
   const routed = await hook(["route"], JSON.stringify({ cwd: app, prompt: "where is the webhook secret read from" }));
   expect(routed.code).toBe(0);
   expect(routed.out).toContain("1 relevant stored note (memory_search)");
-  expect(routed.out.trim().length).toBeLessThanOrEqual(300);
+  expect(routed.out.trim().length).toBeLessThanOrEqual(420);
   const unrelated = JSON.stringify({ cwd: app, prompt: "please redesign the webhook dashboard page colours" });
   expect((await hook(["route"], unrelated)).out).not.toContain("stored note"); // a skill hint is fine
-  for (const stdin of [JSON.stringify({ cwd: app, prompt: "yes do it" }),
-    JSON.stringify({ cwd: app, prompt: "Another session sent a message:\n<agent-message from=\"x\">debug the failing webhook test</agent-message>" }), "not json", "null", ""]) {
+  // Valid short prompt still receives mandatory skills under Zero-Empty-Route law
+  const shortPrompt = await hook(["route"], JSON.stringify({ cwd: app, prompt: "yes do it" }));
+  expect(shortPrompt.code).toBe(0);
+  // CI checks out this repo without the skill packs, so there is nothing to suggest there
+  if ((await import("../catalog")).skills.has("contrarian")) expect(shortPrompt.out).toContain("MANDATORY skills that fit:");
+  // Slash commands, empty prompts, system echoes, and invalid JSON remain silent
+  for (const stdin of [
+    JSON.stringify({ cwd: app, prompt: "/help" }),
+    JSON.stringify({ cwd: app, prompt: "   " }),
+    JSON.stringify({ cwd: app, prompt: "Another session sent a message:\n<agent-message from=\"x\">debug the failing webhook test</agent-message>" }),
+    "not json",
+    "null",
+    "",
+  ]) {
     expect(await hook(["route"], stdin)).toMatchObject({ code: 0, out: "" });
   }
   for (const [args, stdin] of [[["session-start"], "{{{"], [["nonsense"], ""], [["context", join(base, "nowhere")], ""]] as const) {

@@ -1,9 +1,12 @@
-// Task routing: facet-aware scoring, complementary synergy chains, conflict suppression, and subagent role delegation.
-import { aas, readSkill, refresh, searchLongtail, type Skill, skills, version, words } from "./catalog";
-import { loadPacks, type ServerConfig } from "./packs";
-import { readManifest, type Manifest } from "./proxy/register";
-import { CONFLICT_GROUPS, SUBAGENT_ROLES, SYNERGIES, TRIGGER_BOOSTS } from "./synergies";
+// Task routing: facet-aware scoring, Fixed 5-Tier Hierarchy, deterministic duplicate differentiation,
+// complementary synergy chains, and subagent role delegation (0 LLM calls).
+import { getAasWordStats, getCachedSkillDf, readSkill, refresh, searchLongtail, type Skill, skills, version, words } from "./catalog";
+import { areOverlapping, type CandidateMatch, differentiateCandidates } from "./differentiation";
+import { resolveMandatorySlugs, TIER2_CATEGORY_FLOOR } from "./hierarchy";
 import { readToolFriction } from "./learn";
+import { type ServerConfig, servers as defaultServers } from "./packs";
+import { type Manifest, readManifest } from "./proxy/manifest";
+import { SUBAGENT_ROLES, SYNERGIES, TRIGGER_BOOSTS } from "./synergies";
 
 // What people ask for, in their own words, and the skills for it, best first. A hint is for what no description says
 // ("it does nothing when I press it"): what a skill's own name and description cover needs none.
@@ -35,6 +38,17 @@ const HINTS: [RegExp, string][] = [
   [/\bcanary\b|after (the )?(deploy|release)|(watch|monitor) .{0,30}(deploy|production|live)/, "canary"],
   [/\bci\b|ci\/cd|github actions|whenever (we|i) push|on every push|automatic(ally)? .{0,20}(tests?|deploys?|builds?)/, "addyosmani/ci-cd-and-automation"],
   [/secur|vulnerab|secrets?\b|authenticat|authoriz|passwords?\b|\bleak(s|ed|ing)?\b|\bapi keys?\b|\bhack/, "security-review"],
+  [/\b(bug[- ]?bount(y|ies)|hackerone|bugcrowd|pentest\w*|penetration test\w*|burp\s*suite|exploit\w*)\b/, "bug-bounty bb-methodology redteam-mindset"],
+  [/\bidor\b|broken object level|\bbola\b/, "hunt-idor bug-bounty"],
+  [/\bssrf\b|server[- ]side request forgery/, "hunt-ssrf bug-bounty"],
+  [/\bxss\b|cross[- ]site scripting/, "hunt-xss bug-bounty"],
+  [/\bsqli\b|sql injection/, "hunt-sqli bug-bounty"],
+  [/\bauth[- ]?bypass\b|authentication bypass/, "hunt-auth-bypass bug-bounty"],
+  [/\bweb2[- ]?recon\b|\breconnaissance\b|subdomain enum/, "web2-recon bug-bounty"],
+  [/\bmcp[- ]?(?:server[- ]?)?audit\b|tool poisoning/, "mcp-server-audit agentic-app-audit"],
+  [/\bllm[- ]?red[- ]?team\w*\b|prompt injection|jailbreak/, "llm-redteam agentic-app-audit"],
+  [/\bagentic[- ]?(?:app[- ]?)?audit\b|agent security audit/, "agentic-app-audit mcp-server-audit"],
+  [/\b(siem|\bsoc\b|alert triage|aisoc|soc playbook|ransomware|containment|mitre\s*att&ck|incident response|threat hunt\w*|yara|forensics)\b/, "cybersecurity/building-incident-response-playbook aisoc-soc-playbooks"],
   [/\bdocx\b|word doc/, "docx"],
   [/\bpdfs?\b/, "pdf"],
   [/\bpptx\b|power ?point|slide ?(deck|show)|\bslides\b|presentation/, "pptx"],
@@ -56,7 +70,10 @@ const HINTS: [RegExp, string][] = [
   [/(build|creat|writ|mak|add|develop|design|new|own) ?.{0,30}\bmcp\b|\bmcp\b.{0,20} from scratch|give (claude|the ai|an ai|the agent) .{0,20}\btools?\b/, "mcp-builder"],
   [/(anthropic|claude) (api|sdk)|prompt caching/, "claude-api"],
   [/(into|write|create|make|build|new) (a |an )?(agent |reusable |claude )?skill\b/, "skill-creator"],
-  [/architecture|refactor|(restructure|structure) (it|the code|our code|this)/, "codebase-design improve-codebase-architecture"],
+  [/architecture|refactor|(restructure|structure) (it|the code|our code|this)/, "improve-codebase-architecture software-architecture codebase-design"],
+  [/\b(software architecture|clean architecture|hexagonal|\bddd\b|domain[- ]driven|\bsolid\b)\b/, "software-architecture improve-codebase-architecture"],
+  [/\b(grug|keep it simple|too complex|over[- ]?complicated|unnecessary complexity)\b/, "grug-brain-skill"],
+  [/\b(contrarian|devil.?s advocate|challenge (my|this|our) assumption|stress[- ]?test (my|this|our) plan)\b/, "contrarian"],
   [/why we (chose|picked|use|went)|decision record/, "addyosmani/documentation-and-adrs"],
   [/worktree|(two|both|several) branches/, "using-git-worktrees"],
   [/\b(orchestrat\w*|subagents?|parallel agents?|agents? in parallel|(several|multiple) agents|multi[- ]?agent)\b|\bwriter\b.{0,40}\bauditor\b|\bauditor\b.{0,40}\bwriter\b/, "dispatching-parallel-agents subagent-driven-development"],
@@ -73,10 +90,12 @@ const PROSE = /caveman|cave[ -]?mode|terse[ -]prose/;
 const CATEGORIES: [RegExp, string][] = [
   [/\bplan(ning)?\b|\bspec\b|roadmap|brainstorm|requirements|tickets|design doc/, "planning"],
   [/research|investigat|compare|analy[sz]|survey|explore|what.?s working/, "research"],
-  [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace|diagnos|\bfix(es|ed|ing)?\b|\berrors?\b|timeout|outage|\b530\b|watchdog|troubleshoot|incident|(?:error|crash|incident|failure|fail|outage|fault|disaster|rollback)\s+recover|\brecover(?:s|ed|ing)?\s+(?:from|after)\b/, "debugging"],
+  [/debug|\bbugs?\b|flaky|crash|failing|broken|stack ?trace|diagnos|\bfix(es|ed|ing)?\b|\berrors?\b|timeout|outage|\b530\b|watchdog|troubleshoot|incident(?! response)|(?:error|crash|incident|failure|fail|outage|fault|disaster|rollback)\s+recover|\brecover(?:s|ed|ing)?\s+(?:from|after)\b/, "debugging"],
   [/\btdd\b|test[- ]driven|unit tests?|\btests?\b|\be2e\b|playwright|pytest|vitest|coverage|verif(y|ication)|regression/, "testing"],
   [/\bui\b|\bux\b|front.?end|dashboard|landing page|web ?site|web ?page|accessib|a11y|css|three\.?js|\bwebgl\b/, "design"],
-  [/secur|vulnerab|secrets?\b|authenticat|authoriz|oauth|owasp|harden(ing)?|\bleak(s|ed|ing)?\b|\bpii\b|credential|token|redac|sanitize/, "security"],
+  [/\b(bug[- ]?bount(y|ies)|red[- ]?team\w*|idor|ssrf|xss|sqli|sql injection|auth[- ]?bypass|web3 audit|smart contract audit|exploit\w*|pentest\w*|penetration test\w*|burp\s*suite|hackerone|bugcrowd|mcp[- ]?(?:server[- ]?)?audit|llm[- ]?red[- ]?team\w*|agentic[- ]?(?:app[- ]?)?audit|bug[- ]?chain\w*|web2[- ]?recon|reconnaissance|pii[- ]?hunter|prompt injection|tool poisoning)\b/, "bug-hunting"],
+  [/\b(siem|\bsoc\b|alert triage|mitre\s*att&ck|att&ck|incident response|digital forensics|forensics|threat hunt\w*|yara|sigma rules?|ransomware|containment|aisoc|soc playbook|splunk|sentinel|kql|edr|xdr|threat intel\w*)\b/, "soc-defense"],
+  [/secur|vulnerab|secrets?\b|authenticat|authoriz|oauth|owasp|harden(ing)?|\bleak(s|ed|ing)?\b|\bpii\b|credential|token|redac|sanitize|prompt injection|tool poisoning/, "security"],
   [/code review|review.*(diff|\bpr\b|pull request|changes|code)|\bdiffs?\b|inspect.*(diff|changes|code|file)|bloat|tech(nical)? debt|refactor|\bdirty\b|\baudit\b/, "review"],
   [/\bship\b|deploy|release|open a pr\b|pull request|\bprs?\b|\bcommit(s|ted|ting)?\b|\bpush(ed|ing)?\b|\bbranch(es)?\b|\bmerge\b|worktree|sync.*repo/, "shipping"],
   [/architecture|system design|domain model|schema|router|routing|classifier|pipeline|\bmcp\b|plugin|adapter|orchestrat|\bsubagents?\b|\bwriter\b|\bauditor\b|\btauri\b|cloudflare|durable objects?|\bworkers?\b/, "architecture"],
@@ -109,10 +128,12 @@ const FACET_ANCHORS: Record<string, string[]> = {
   testing: ["test-driven-development", "verification-before-completion"],
   design: ["ui-ux-pro-max", "hallmark", "impeccable", "taste-skill", "accessibility-engineering"],
   security: ["security-review"],
+  "bug-hunting": ["bug-bounty", "agentic-app-audit", "mcp-server-audit", "hunt-idor", "hunt-ssrf", "hunt-xss", "hunt-sqli", "hunt-auth-bypass", "llm-redteam"],
+  "soc-defense": ["cybersecurity/building-incident-response-playbook", "aisoc-soc-playbooks"],
   review: ["review", "ponytail-audit", "ponytail-debt"],
   shipping: ["addyosmani/git-workflow-and-versioning", "gstack-ship", "verification-before-completion"],
-  architecture: ["codebase-design", "improve-codebase-architecture", "mcp-builder", "subagent-driven-development"],
-  coding: ["verification-before-completion", "ponytail-audit", "codebase-design"],
+  architecture: ["improve-codebase-architecture", "software-architecture", "codebase-design", "mcp-builder", "subagent-driven-development"],
+  coding: ["software-architecture", "improve-codebase-architecture", "grug-brain-skill", "verification-before-completion", "ponytail-audit"],
 };
 
 export function detectCategories(task: string): string[] {
@@ -129,10 +150,10 @@ const PREFERRED = 1.15; // wins over a near-equal overlap
 const EXTRA = 2; // a stack or boost match
 const ON_TOPIC = 4; // for a skill about the very language or product the task names
 const OFF_TOPIC = 0.4; // for one about a language or product the task does not mention
-/** For suggestions on every message: a few, and none when nothing really fits. */
+/** For suggestions on every message: concise hook picks (never empty thanks to Zero-Empty-Route floor). */
 export const SUGGEST = { limit: 3, atLeast: 7 };
 // Words that say what to do and not what about (stemmed): they match hundreds of skills.
-const VERBS = new Set(["mak", "creat", "writ", "add", "build", "new", "set", "up", "get", "want", "need", "help", "pleas", "some"]);
+const VERBS = new Set(["mak", "creat", "chang", "writ", "add", "build", "new", "set", "up", "get", "want", "need", "help", "pleas", "some"]);
 // Words of any conversation. They are rare among the skills, so that they would weigh the most, and say nothing.
 const TALK = words(`all almost already also although always am another any anybody anymore anyone anything around away back bad because been
   before being best better between big bit both but came can cannot come comes could couldn day days did didn different do does doesn doing done
@@ -146,7 +167,7 @@ const TALK = words(`all almost already also although always am another any anybo
   their them then there these they thing things think third those though thought three through time times today together told tomorrow
   too took tried tries try turn two under understand until us used using usually ve very wait was wasn way ways week well went were what
   whatever whenever where whether which while who whole whom whose why will without won wont work worked works worse would wouldn wrong
-  yeah year years yep yes yesterday yet yourself`);
+  yeah year years yep yes yesterday yet yourself s t d m`); // s t d m: what is left of "it's", "don't", "I'd", "I'm"
 // Languages, products and trades: a skill named after one is only for tasks that mention it.
 const NICHE = words(`ios android swift swiftui kotlin compose dart flutter angular vue nuxt django laravel rails quarkus springboot jpa
   nestjs fastapi dotnet csharp fsharp cpp golang rust perl java php prisma mybatis mysql postgres clickhouse redis godot kubernetes docker
@@ -159,27 +180,99 @@ const ALSO: Record<string, string[]> = {
   ios: ["iphon", "ipad"], postgr: ["postgresql", "sql"], golang: ["go"], csharp: ["c"], cpp: ["c"], nextj: ["next"], docker: ["container", "containeriz"],
 };
 // Other names for what a skill is called.
-const SAME: [RegExp, string][] = [[/\bend[ -]to[ -]end\b/g, "e2e"], [/\bexcel\b/g, "excel xlsx"]];
+const SAME: [RegExp, string][] = [[/\blanding pages?\b/g, "web page"], [/\bend[ -]to[ -]end\b/g, "e2e"], [/\bexcel\b/g, "excel xlsx"]];
 
 let seen = -1;
-let df = new Map<string, number>(); // skills that have the word
-let rare = new Map<string, number>(); // long-tail entries that have it
+let df: Record<string, number> = Object.create(null); // skills that have the word (pack baseline)
+let customDf: Record<string, number> = Object.create(null); // delta for custom/ skills (avoids copying 7,500 keys)
+let wordToSkills: Map<string, Skill[]> | null = null; // lazily built on 2nd rank() call so 1-shot hooks skip Set allocation
+let rankCallsForVersion = 0;
+let rare: Record<string, number> | null = null; // long-tail entries that have it
+let aasTotal = 0;
 let average = 1;
+
+const TRIGGER_BOOST_WORDS = new Map<string, Set<string>>(
+  Object.entries(TRIGGER_BOOSTS).map(([slug, list]) => [slug, words(list.join(" "))]),
+);
+
+function skillWordCount(s: Skill): number {
+  return s._wordsCount !== undefined ? s._wordsCount : s.words.size;
+}
+
+function skillHasWord(s: Skill, w: string, padded: string): boolean {
+  return s._wordsPadded !== undefined ? s._wordsPadded.includes(padded) : s.words.has(w);
+}
+
+function skillHasSlugWord(s: Skill, w: string, padded: string): boolean {
+  return s._slugWordsPadded !== undefined ? s._slugWordsPadded.includes(padded) : s.slugWords.has(w);
+}
 
 function stats() {
   if (seen === version) return;
   seen = version;
-  df = new Map();
-  let total = 0;
+  wordToSkills = null;
+  rankCallsForVersion = 0;
+
+  const cachedDf = getCachedSkillDf();
+  if (cachedDf) {
+    // Zero-copy reference to cached pack df; only accumulate tiny custom/ delta.
+    df = cachedDf.df;
+    customDf = Object.create(null);
+    let total = cachedDf.average * cachedDf.packCount;
+    for (const s of skills.values()) {
+      if (s.source !== "custom") continue;
+      total += s.words.size;
+      for (const w of s.words) customDf[w] = (customDf[w] ?? 0) + 1;
+    }
+    average = total / (skills.size || 1);
+  } else {
+    df = Object.create(null);
+    customDf = Object.create(null);
+    let total = 0;
+    for (const s of skills.values()) {
+      total += s.words.size;
+      for (const w of s.words) df[w] = (df[w] ?? 0) + 1;
+    }
+    average = total / (skills.size || 1);
+  }
+  if (rare !== null) return; // populated once from cached/lazy AAS word stats
+  const aasStats = getAasWordStats();
+  rare = aasStats.rare;
+  aasTotal = aasStats.count;
+}
+
+function ensureWordIndex(): Map<string, Skill[]> {
+  if (wordToSkills) return wordToSkills;
+  wordToSkills = new Map();
   for (const s of skills.values()) {
-    total += s.words.size;
-    for (const w of s.words) df.set(w, (df.get(w) ?? 0) + 1);
+    const raw = s._wordsPadded;
+    if (raw !== undefined) {
+      const trimmed = raw.trim();
+      if (trimmed) {
+        for (const w of trimmed.split(" ")) {
+          const list = wordToSkills.get(w);
+          if (list) list.push(s);
+          else wordToSkills.set(w, [s]);
+        }
+      }
+    } else {
+      for (const w of s.words) {
+        const list = wordToSkills.get(w);
+        if (list) list.push(s);
+        else wordToSkills.set(w, [s]);
+      }
+    }
+    const boostSet = TRIGGER_BOOST_WORDS.get(s.slug);
+    if (boostSet) {
+      for (const w of boostSet) {
+        if (skillHasWord(s, w, ` ${w} `)) continue;
+        const list = wordToSkills.get(w);
+        if (list) list.push(s);
+        else wordToSkills.set(w, [s]);
+      }
+    }
   }
-  average = total / (skills.size || 1);
-  if (rare.size) return; // the long tail is read once, at start
-  for (const e of aas.values()) {
-    for (const w of words(`${e.id} ${e.description ?? ""}`)) rare.set(w, (rare.get(w) ?? 0) + 1);
-  }
+  return wordToSkills;
 }
 
 // Learning from use (src/learn.ts gives the strengths, -1 to 1).
@@ -195,14 +288,14 @@ export type RouteOptions = {
   atLeast?: number; stack?: string[]; boost?: string[];
   /** Skills opened together again and again: offered beside the picks, never picked for it. */
   partners?: Map<string, string[]>;
-  learned?: Map<string, Learned>; onPick?: (chosen: Skill[]) => void;
+  learned?: Map<string, Learned>;
+  onPick?: (chosen: Skill[], meta?: { hasDirectMatch: boolean }) => void;
   /** Optional overrides for manifest-driven MCP matching (defaults to packs.json + tool-manifest.json). */
   mcpServers?: Record<string, Pick<ServerConfig, "description">>;
   manifest?: Manifest;
   /** Auto-inline the primary matched skill's instructions inside routeText() (default: true). */
   inlinePrimary?: boolean;
 };
-type Match = { s: Skill; score: number; base: number; use: number; spelled: boolean; hinted: boolean };
 
 const askedWords = (text: string) => words(SAME.reduce((t, [from, to]) => t.replace(from, to), text));
 
@@ -212,26 +305,26 @@ const askedWords = (text: string) => words(SAME.reduce((t, [from, to]) => t.repl
  */
 export function weight(word: string) {
   stats();
-  const here = (skills.size + 1) / ((df.get(word) ?? 0) + 1);
-  const everywhere = (skills.size + aas.size + 1) / ((df.get(word) ?? 0) + (rare.get(word) ?? 0) + 1);
+  const d = (Object.hasOwn(df, word) ? df[word]! : 0) + (Object.hasOwn(customDf, word) ? customDf[word]! : 0);
+  const r = rare && Object.hasOwn(rare, word) ? rare[word]! : 0;
+  const here = (skills.size + 1) / (d + 1);
+  const everywhere = (skills.size + aasTotal + 1) / (d + r + 1);
   return Math.log(1 + Math.min(here, everywhere));
 }
-
-let longtail: Set<string> | undefined; // words in the long tail's skill names: topics no routed skill may cover
 
 /** The task's significant stemmed words plus detected category tags: safe to keep. */
 export function taskWords(task: string) {
   refresh();
   stats();
-  longtail ??= words([...aas.keys()].join(" "));
+  const longtail = getAasWordStats().keyWords;
   const baseWords = [...askedWords(task.toLowerCase())]
-    .filter((w) => w.length > 1 && !VERBS.has(w) && !TALK.has(w) && !/^\d+$/.test(w) && (df.has(w) || longtail!.has(w)))
+    .filter((w) => w.length > 1 && !VERBS.has(w) && !TALK.has(w) && !/^\d+$/.test(w) && (Object.hasOwn(df, w) || Object.hasOwn(customDf, w) || longtail.has(w)))
     .slice(0, 35);
   const cats = detectCategories(task).map((c) => `cat:${c}`);
   return [...new Set([...baseWords, ...cats])].slice(0, 40);
 }
 
-function learn(matches: Match[]) {
+function learn(matches: CandidateMatch[]) {
   const best = matches.reduce((top, m) => Math.max(top, m.base), FLOOR);
   for (const m of matches) {
     if (m.use > 0) m.score += m.use * BONUS * best;
@@ -245,43 +338,77 @@ function learn(matches: Match[]) {
   }
 }
 
+const base = (s: Skill) => s.slug.slice(s.slug.lastIndexOf("/") + 1);
+
 /** Whether the task spells out a skill's whole name. One made of everyday words ("wait-what") has to stand there as is. */
 function names(s: Skill, asked: Set<string>, text: string) {
   if (!s.slugWords.size || ![...s.slugWords].every((w) => asked.has(w))) return false;
   return ![...s.slugWords].every((w) => TALK.has(w) || VERBS.has(w)) || text.includes(base(s)) || text.includes(base(s).replaceAll("-", " "));
 }
 
-/** Every matching skill, best first. */
+/** Every matching skill, best first (1-shot fast string scan for hooks; inverted word index on repeat queries). */
 function rank(task: string, { stack = [], boost = [], learned }: RouteOptions) {
   refresh();
   stats();
+  rankCallsForVersion++;
   const text = task.toLowerCase();
   const asked = askedWords(text);
+  const askedList: Array<{ w: string; padded: string; wt: number; verb: boolean }> = [];
+  for (const w of asked) {
+    if (TALK.has(w)) continue;
+    askedList.push({ w, padded: ` ${w} `, wt: weight(w), verb: VERBS.has(w) });
+  }
   const tech = words(stack.join(" "));
   const bonus = new Map<string, number>();
   for (const [pattern, slugs] of HINTS) {
     if (pattern.test(text)) slugs.split(" ").forEach((slug, i) => bonus.set(slug, (bonus.get(slug) ?? 0) + HINT - i));
   }
   const prose = PROSE.test(text);
-  const matches: Match[] = [];
-  for (const s of skills.values()) {
+
+  let iterable: Iterable<Skill>;
+  if (rankCallsForVersion >= 2) {
+    const idx = ensureWordIndex();
+    const candidates = new Set<Skill>();
+    for (let i = 0; i < askedList.length; i++) {
+      const list = idx.get(askedList[i]!.w);
+      if (list) for (let j = 0; j < list.length; j++) candidates.add(list[j]!);
+    }
+    for (const slug of bonus.keys()) {
+      const s = skills.get(slug);
+      if (s) candidates.add(s);
+    }
+    if (learned?.size) {
+      for (const [slug, l] of learned) {
+        if (l.strength >= OFTEN) {
+          const s = skills.get(slug);
+          if (s) candidates.add(s);
+        }
+      }
+    }
+    iterable = candidates;
+  } else {
+    iterable = skills.values();
+  }
+
+  const matches: CandidateMatch[] = [];
+  for (const s of iterable) {
     if (s.explicit && !prose && !text.includes(s.slug)) continue;
     let keywords = 0;
-    const boostWords = TRIGGER_BOOSTS[s.slug] ? words(TRIGGER_BOOSTS[s.slug]!.join(" ")) : undefined;
-    for (const w of asked) {
-      if (TALK.has(w)) continue;
-      if (s.words.has(w)) keywords += weight(w) * (VERBS.has(w) ? 0.3 : s.slugWords.has(w) ? 2 : 1);
-      else if (boostWords?.has(w)) keywords += weight(w) * 0.9;
+    const boostWords = TRIGGER_BOOST_WORDS.get(s.slug);
+    for (let i = 0; i < askedList.length; i++) {
+      const { w, padded, wt, verb } = askedList[i]!;
+      if (skillHasWord(s, w, padded)) keywords += wt * (verb ? 0.3 : skillHasSlugWord(s, w, padded) ? 2 : 1);
+      else if (boostWords?.has(w)) keywords += wt * 0.9;
     }
     const hint = bonus.get(s.slug) ?? 0;
     const use = s.explicit ? 0 : learned?.get(s.slug)?.strength ?? 0; // explicit-only skills are never learned in
-    const spelled = names(s, asked, text);
     if (hint + keywords < 2) { // a single very common word is not a match
-      if (use >= OFTEN) matches.push({ s, score: 0, base: 0, use, spelled, hinted: false });
+      if (use >= OFTEN) matches.push({ s, score: 0, base: 0, use, spelled: names(s, asked, text), hinted: false });
       continue;
     }
+    const spelled = names(s, asked, text);
     // A long description matches many tasks by chance: broad skills count for less than specific ones.
-    let score = hint + keywords / Math.sqrt(Math.max(0.6, s.words.size / average));
+    let score = hint + keywords / Math.sqrt(Math.max(0.6, skillWordCount(s) / average));
     // A task that spells out a skill's whole name ("database migrations") means that skill.
     if (s.slugWords.size > 1 && spelled) score += HINT;
     if (s.preferred) score *= PREFERRED;
@@ -296,49 +423,60 @@ function rank(task: string, { stack = [], boost = [], learned }: RouteOptions) {
   return matches.sort((a, b) => b.score - a.score || a.s.slug.localeCompare(b.s.slug));
 }
 
-const base = (s: Skill) => s.slug.slice(s.slug.lastIndexOf("/") + 1);
-
 function competes(a: Skill, b: Skill): boolean {
-  if (base(a) === base(b)) return true;
-  for (const group of CONFLICT_GROUPS) {
-    if (group.includes(a.slug) && group.includes(b.slug)) return true;
-  }
-  // High lexical overlap between two skills' descriptions means they solve the same sub-problem.
-  let shared = 0;
-  for (const w of a.words) if (b.words.has(w)) shared++;
-  const union = a.words.size + b.words.size - shared;
-  return union > 0 && shared / union >= 0.5;
+  return areOverlapping(a, b);
 }
 
-/** Pick a focused set of distinct, non-competing skills across active facets + complementary synergy chains. */
-const DEFAULT_MAX_PICKS = 5;
+/** Pick a focused set of distinct, non-competing skills enforcing the Fixed 5-Tier Hierarchy & Zero-Empty-Route law. */
+export const DEFAULT_MAX_PICKS = 8;
+
 function pick(task: string, options: RouteOptions) {
   const categories = detectCategories(task);
   const ranked = rank(task, options);
+  const hasDirectMatch = ranked.some((m) => m.base > 0);
+  const mandatory = resolveMandatorySlugs(categories, task, hasDirectMatch);
+
+  // Differentiate overlapping candidates deterministically (Tier 1 & Tier 2 mandatory skills are never suppressed).
+  const { winners, suppressed, differentiationNotes } = differentiateCandidates(
+    ranked,
+    categories,
+    task,
+    mandatory.all,
+    options.learned,
+  );
+  const pool = options.limit !== undefined && !options.atLeast ? ranked : winners;
+
   const chosen: Skill[] = [];
   const rest: Skill[] = [];
-  const max = options.limit ?? DEFAULT_MAX_PICKS;
-  const conflicts = (s: Skill) => options.limit === undefined && chosen.some((c) => competes(c, s));
-  const top = ranked.reduce((best, m) => Math.max(best, m.base), 0);
+  const max = options.limit !== undefined
+    ? options.limit
+    : Math.max(DEFAULT_MAX_PICKS, mandatory.ordered.length + 4);
+  const conflicts = (s: Skill) =>
+    options.limit === undefined && !mandatory.all.has(s.slug) && chosen.some((c) => !mandatory.all.has(c.slug) ? competes(c, s) : competes(c, s));
+  // Mandatory slugs not chosen yet keep their places, so that they never push the total past max.
+  const room = () => options.limit !== undefined
+    ? max - chosen.length
+    : max - chosen.length - mandatory.ordered.filter((slug) => skills.has(slug) && !chosen.some((c) => c.slug === slug)).length;
+  const top = pool.reduce((best, m) => Math.max(best, m.base), 0);
   const multiFacet = categories.filter((c) => c !== "pc-bridge" && c !== "rea").length >= 2;
   const threshold = Math.max(4, top * 0.65);
 
-  for (const { s, score, hinted, spelled } of ranked) {
+  for (const { s, score, hinted, spelled } of pool) {
     if (options.atLeast && !(score >= Math.max(options.atLeast, top * 0.5))) break; // the rest score lower still
-    const close = options.limit !== undefined || !chosen.length || spelled || hinted || score >= threshold;
-    if (chosen.length < max && close && !conflicts(s)) chosen.push(s);
+    const close = options.limit !== undefined || !chosen.length || spelled || hinted || mandatory.all.has(s.slug) || score >= threshold;
+    if ((mandatory.all.has(s.slug) ? chosen.length < max : room() > 0) && close && !conflicts(s)) chosen.push(s);
     else rest.push(s);
     if (rest.length >= 25) break;
   }
 
   // Facet-balanced coverage: for multi-part tasks, ensure every active facet gets its best non-competing skill.
-  if (options.limit === undefined && multiFacet && chosen.length < max) {
+  if (options.limit === undefined && multiFacet && room() > 0) {
     for (const cat of categories) {
-      if (chosen.length >= max) break;
+      if (room() <= 0) break;
       const anchors = FACET_ANCHORS[cat];
       if (!anchors?.length) continue;
       if (chosen.some((c) => anchors.includes(c.slug))) continue;
-      const bestForFacet = ranked.find((m) => anchors.includes(m.s.slug) && m.score >= 3 && !conflicts(m.s));
+      const bestForFacet = pool.find((m) => anchors.includes(m.s.slug) && m.score >= 3 && !conflicts(m.s));
       if (bestForFacet) {
         chosen.push(bestForFacet.s);
         const idx = rest.indexOf(bestForFacet.s);
@@ -347,8 +485,27 @@ function pick(task: string, options: RouteOptions) {
     }
   }
 
-  // Complementary synergy chains: when a multi-part or workflow task picks a primary skill, pair its non-competing companion
-  // if that companion also has textual/category relevance (never bloating simple 1-shot lookups).
+  // Tier 1 & Tier 2 Mandatory Hierarchy enforcement:
+  // - Default route_task (limit === undefined): guarantee EVERY Tier 1 & Tier 2 mandatory slug is included (never suppressed).
+  // - Explicit limit (e.g. SUGGEST hook): respect limit strictly, filling remaining/empty slots from mandatory floor.
+  if (options.limit === undefined) {
+    for (const slug of mandatory.ordered) {
+      const s = skills.get(slug);
+      if (!s || chosen.includes(s)) continue;
+      chosen.push(s);
+      const idx = rest.indexOf(s);
+      if (idx >= 0) rest.splice(idx, 1);
+    }
+  } else if (chosen.length === 0) {
+    const floorSlugs = mandatory.ordered.length ? mandatory.ordered : [...TIER2_CATEGORY_FLOOR.general!];
+    for (const slug of floorSlugs) {
+      if (chosen.length >= max) break;
+      const s = skills.get(slug);
+      if (s && !chosen.includes(s)) chosen.push(s);
+    }
+  }
+
+  // Complementary synergy chains: when a multi-part or workflow task picks a primary skill, pair its non-competing companion.
   if (options.limit === undefined && (multiFacet || DELEGATE_RE.test(task)) && chosen.length < max) {
     const snapshot = [...chosen];
     for (const primary of snapshot) {
@@ -357,8 +514,7 @@ function pick(task: string, options: RouteOptions) {
         if (chosen.length >= max) break;
         const companion = skills.get(companionSlug);
         if (!companion || chosen.includes(companion) || conflicts(companion)) continue;
-        // Only pull in companions when they belong to a multi-step/delegated workflow or matched the task.
-        const matched = ranked.some((m) => m.s === companion && m.score >= 2);
+        const matched = pool.some((m) => m.s === companion && m.score >= 2);
         if (matched || DELEGATE_RE.test(task) || companionSlug === "verification-before-completion") {
           chosen.push(companion);
           const idx = rest.indexOf(companion);
@@ -369,24 +525,38 @@ function pick(task: string, options: RouteOptions) {
   }
 
   // Often-used non-competing skills for this project/category are lifted in automatically.
-  const lifts = ranked.filter((m) => m.use >= OFTEN && !chosen.includes(m.s) && !conflicts(m.s)).sort((a, b) => b.use - a.use);
+  const lifts = pool.filter((m) => m.use >= OFTEN && !chosen.includes(m.s) && !conflicts(m.s)).sort((a, b) => b.use - a.use);
   for (const lift of lifts) {
     if (conflicts(lift.s)) continue;
-    const last = ranked.find((m) => m.s === chosen.at(-1));
+    const last = pool.find((m) => m.s === chosen.at(-1));
     const full = chosen.length >= max;
-    if (!full || (max > 1 && last && !last.spelled && last.use < lift.use)) {
+    if (!full || (max > 1 && last && !last.spelled && !mandatory.all.has(last.s.slug) && last.use < lift.use)) {
       if (full) rest.unshift(chosen.pop()!);
       chosen.push(lift.s);
       if (rest.includes(lift.s)) rest.splice(rest.indexOf(lift.s), 1);
       if (options.limit !== undefined) break;
     }
   }
-  options.onPick?.(chosen);
-  const twins = rest.filter((r) => chosen.some((c) => base(c) === base(r)));
+
+  // HARD ZERO-EMPTY-ROUTE INVARIANT: route() ALWAYS returns >= 1 real indexed skill.
+  if (chosen.length === 0) {
+    for (const slug of TIER2_CATEGORY_FLOOR.general!) {
+      if (chosen.length >= Math.max(1, max)) break;
+      const s = skills.get(slug);
+      if (s && !chosen.includes(s)) chosen.push(s);
+    }
+  }
+
+  options.onPick?.(chosen, { hasDirectMatch });
+
+  const chosenSet = new Set(chosen.map((s) => s.slug));
+  const activeDiffNotes = differentiationNotes.filter((n) => chosenSet.has(n.winner)).slice(0, 4);
+  const suppressedSkills = suppressed.map((m) => m.s).filter((s) => !chosen.includes(s));
+  const twins = [...suppressedSkills, ...rest].filter((r) => chosen.some((c) => base(c) === base(r)));
   const tied = chosen.flatMap((c) => options.partners?.get(c.slug) ?? []).flatMap((slug) => skills.get(slug) ?? [])
     .filter((s) => !s.explicit && !chosen.includes(s) && !chosen.some((c) => competes(c, s))).slice(0, 2);
-  const also = [...new Set([...tied, ...twins, ...rest])].slice(0, 3);
-  return { chosen, also, categories };
+  const also = [...new Set([...tied, ...twins, ...suppressedSkills, ...rest])].filter((s) => !chosen.includes(s)).slice(0, 3);
+  return { chosen, also, categories, hasDirectMatch, differentiationNotes: activeDiffNotes };
 }
 
 /** Deterministic per-subagent skill assignments so each delegated agent loads only its own scoped skills. */
@@ -431,6 +601,54 @@ export interface MatchedMcpServer {
   score: number;
 }
 
+type IndexedMcpServer = {
+  name: string;
+  lowerName: string;
+  spacedName: string;
+  desc: string;
+  metaText: string;
+  nameWords: Set<string>;
+  descWords: Set<string>;
+  tools: Array<{ name: string; lowerName: string; words: Set<string> }>;
+};
+
+let mcpIndexCache: {
+  serverDefs: Record<string, Pick<ServerConfig, "description">>;
+  manifest: Manifest;
+  indexed: IndexedMcpServer[];
+} | null = null;
+
+function getIndexedMcpServers(
+  serverDefs: Record<string, Pick<ServerConfig, "description">>,
+  manifest: Manifest,
+): IndexedMcpServer[] {
+  if (mcpIndexCache && mcpIndexCache.serverDefs === serverDefs && mcpIndexCache.manifest === manifest) {
+    return mcpIndexCache.indexed;
+  }
+  const indexed: IndexedMcpServer[] = [];
+  for (const [name, def] of Object.entries(serverDefs)) {
+    const desc = def?.description ?? "";
+    const tools = (manifest[name]?.tools ?? []).map((t) => ({
+      name: t.name,
+      lowerName: t.name.toLowerCase(),
+      words: words(`${t.name.replace(/[_-]/g, " ")} ${t.description}`),
+    }));
+    const lowerName = name.toLowerCase();
+    indexed.push({
+      name,
+      lowerName,
+      spacedName: lowerName.replace(/-/g, " "),
+      desc,
+      metaText: `${name} ${desc}`,
+      nameWords: words(name.replace(/[-_]/g, " ")),
+      descWords: words(desc),
+      tools,
+    });
+  }
+  mcpIndexCache = { serverDefs, manifest, indexed };
+  return indexed;
+}
+
 /** Manifest-driven MCP server matcher: reads packs.json + tool-manifest.json so any new MCP is routed automatically. */
 export function matchMcpServers(
   task: string,
@@ -438,39 +656,30 @@ export function matchMcpServers(
   options: Pick<RouteOptions, "mcpServers" | "manifest"> = {},
 ): MatchedMcpServer[] {
   const text = task.toLowerCase();
-  const asked = askedWords(text);
-  const serverDefs = options.mcpServers ?? loadPacks().servers;
+  const asked = [...askedWords(text)].filter((w) => !TALK.has(w) && !VERBS.has(w) && w.length >= 3);
+  const serverDefs = options.mcpServers ?? defaultServers;
   const manifest = options.manifest ?? readManifest();
+  const indexed = getIndexedMcpServers(serverDefs, manifest);
   const matches: MatchedMcpServer[] = [];
 
-  for (const [name, def] of Object.entries(serverDefs)) {
-    const desc = def?.description ?? "";
-    const entry = manifest[name];
-    const tools = entry?.tools ?? [];
-    const nameWords = words(name.replace(/[-_]/g, " "));
-    const descWords = words(desc);
-
+  for (const srv of indexed) {
     let score = 0;
-    const lowerName = name.toLowerCase();
-    if (text.includes(lowerName) || text.includes(lowerName.replace(/-/g, " "))) {
+    if (text.includes(srv.lowerName) || text.includes(srv.spacedName)) {
       score += 10;
     }
 
     for (const w of asked) {
-      if (TALK.has(w) || VERBS.has(w) || w.length < 3) continue;
-      if (nameWords.has(w)) score += 4;
-      else if (descWords.has(w)) score += 2.2;
+      if (srv.nameWords.has(w)) score += 4;
+      else if (srv.descWords.has(w)) score += 2.2;
     }
 
     // Score individual tools from tool-manifest.json
     const toolHits: Array<{ name: string; score: number }> = [];
-    for (const t of tools) {
-      const tWords = words(`${t.name.replace(/[_-]/g, " ")} ${t.description}`);
+    for (const t of srv.tools) {
       let tScore = 0;
-      if (text.includes(t.name.toLowerCase())) tScore += 8;
+      if (text.includes(t.lowerName)) tScore += 8;
       for (const w of asked) {
-        if (TALK.has(w) || VERBS.has(w) || w.length < 3) continue;
-        if (tWords.has(w)) tScore += 1.5;
+        if (t.words.has(w)) tScore += 1.5;
       }
       if (tScore >= 3) toolHits.push({ name: t.name, score: tScore });
     }
@@ -480,16 +689,16 @@ export function matchMcpServers(
     }
 
     // Category synergy boosts using server metadata (no hardcoded server names)
-    if ((categories.includes("pc-bridge") || categories.includes("rea")) && /\b(pc|workspace|bridge|rea|reverse|handoff)\b/i.test(`${name} ${desc}`)) {
+    if ((categories.includes("pc-bridge") || categories.includes("rea")) && /\b(pc|workspace|bridge|rea|reverse|handoff)\b/i.test(srv.metaText)) {
       score += 6;
     }
-    if (categories.includes("memory") && /\b(memory|cortex|engram|folio|session|recall|shelf)\b/i.test(`${name} ${desc}`)) {
+    if (categories.includes("memory") && /\b(memory|cortex|engram|folio|session|recall|shelf)\b/i.test(srv.metaText)) {
       score += 6;
     }
 
     if (score >= 4.5) {
-      const topTools = (toolHits.length ? toolHits.map((t) => t.name) : tools.map((t) => t.name)).slice(0, 4);
-      matches.push({ server: name, description: desc, tools: topTools, score });
+      const topTools = (toolHits.length ? toolHits.map((t) => t.name) : srv.tools.map((t) => t.name)).slice(0, 4);
+      matches.push({ server: srv.name, description: srv.desc, tools: topTools, score });
     }
   }
 
@@ -517,57 +726,62 @@ function inlineSkillBlock(skillPath: string, totalLines?: number): string | null
 }
 
 export function routeText(task: string, options: RouteOptions = {}) {
-  const { chosen, also, categories } = pick(task, options);
+  const { chosen, also, categories, hasDirectMatch, differentiationNotes } = pick(task, options);
   const mcpMatches = matchMcpServers(task, categories, options);
 
-  // Automatic AAS long-tail fallback when curated primary packs have no match, followed by category anchor floor.
+  // Automatic AAS long-tail fallback when curated primary packs had no direct match on a non-categorized niche query.
+  // Only search AAS when the prompt contains a meaningful non-conversation term (>= 4 chars) so small talk ("hi", "ok")
+  // cleanly lands on the Tier 2 general floor without loading the 4MB AAS index.
   let aasFallback: Array<{ path: string; summary: string }> = [];
-  if (!chosen.length) {
-    const rawLongtail = searchLongtail(task, 3);
-    if (!rawLongtail.startsWith("No long-tail")) {
-      aasFallback = rawLongtail.split("\n")
-        .map((line) => {
-          const idx = line.indexOf(" — ");
-          return idx > 0 ? { path: line.slice(0, idx).trim(), summary: line.slice(idx + 3).trim() } : null;
-        })
-        .filter((x): x is { path: string; summary: string } => Boolean(x));
-    }
-    if (!aasFallback.length && categories.length) {
-      for (const cat of categories) {
-        const anchor = (FACET_ANCHORS[cat] ?? []).map((slug) => skills.get(slug)).find(Boolean);
-        if (anchor) {
-          chosen.push(anchor);
-          break;
-        }
+  const hasNicheTerm = !hasDirectMatch && categories.length === 0 && [...askedWords(task.toLowerCase())].some((w) => w.length >= 4 && !TALK.has(w) && !VERBS.has(w));
+  if (hasNicheTerm) {
+    try {
+      const rawLongtail = searchLongtail(task, 3);
+      if (!rawLongtail.startsWith("No long-tail")) {
+        aasFallback = rawLongtail.split("\n")
+          .map((line) => {
+            const idx = line.indexOf(" — ");
+            return idx > 0 ? { path: line.slice(0, idx).trim(), summary: line.slice(idx + 3).trim() } : null;
+          })
+          .filter((x): x is { path: string; summary: string } => Boolean(x));
       }
+    } catch {
+      // AAS unavailable: Tier 2 general floor in `chosen` already satisfies Zero-Empty-Route.
     }
   }
 
-  if (!chosen.length && !aasFallback.length && !mcpMatches.length) {
-    return "No skill matches this task. Try search_longtail for niche topics, or browse with fs_list.";
-  }
   const often = (s: Skill) => {
     const use = options.learned?.get(s.slug);
     return use?.here && use.strength >= OFTEN ? " - often used in this project" : "";
   };
 
-  const primarySkill = chosen[0];
-  const primaryPath = primarySkill?.slug ?? aasFallback[0]?.path;
-  const pickSlugs = chosen.length ? chosen.map((s) => s.slug) : aasFallback.map((a) => a.path);
+  // When an AAS long-tail specialist directly matched an uncovered niche query, auto-load it as primary
+  // while keeping the Tier 2 general floor skills as required companions.
+  const useAasPrimary = aasFallback.length > 0;
+  const primarySkill = useAasPrimary ? undefined : chosen[0];
+  // Only a checkout without any skill pack has no floor skill to fall back on: say so instead of crashing.
+  if (!useAasPrimary && !primarySkill) {
+    return `[Astral Router | categories: ${categories.join(", ") || "general"}]\n\nNo skill packs are installed, so nothing can be routed. Run: bun run add check`;
+  }
+  const primaryPath = useAasPrimary ? aasFallback[0]!.path : primarySkill!.slug;
+  const pickSlugs = useAasPrimary
+    ? [...aasFallback.map((a) => a.path), ...chosen.map((s) => s.slug)]
+    : chosen.map((s) => s.slug);
+
   const mcpTag = mcpMatches.length ? ` | mcps: ${mcpMatches.map((m) => m.server).join(", ")}` : "";
-  const autoTag = primaryPath && options.inlinePrimary !== false ? ` | auto_loaded: ${primaryPath}` : "";
-  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${pickSlugs.join(", ") || "none"}${autoTag}${mcpTag}]`;
+  const autoTag = options.inlinePrimary !== false ? ` | auto_loaded: ${primaryPath}` : "";
+  const header = `[Astral Router | categories: ${categories.join(", ") || "general"} | picks: ${pickSlugs.join(", ")}${autoTag}${mcpTag}]`;
 
   const blocks: string[] = [header];
 
   // Auto-load the #1 matched skill directly inline so NO MCP client can skip using a skill.
-  if (primaryPath && options.inlinePrimary !== false) {
+  if (options.inlinePrimary !== false) {
     const inlined = inlineSkillBlock(primaryPath, primarySkill?.lines);
     if (inlined) blocks.push(inlined);
   }
 
   // Remaining companion skills are REQUIRED (not optional suggestions).
-  const companions = chosen.slice(1);
+  const companions = useAasPrimary ? chosen : chosen.slice(1);
   if (companions.length) {
     blocks.push(
       `## REQUIRED COMPANION SKILLS — CALL read_skill NOW BEFORE EDITING OR ANSWERING:\n` +
@@ -578,7 +792,8 @@ export function routeText(task: string, options: RouteOptions = {}) {
         `  read_skill path: ${s.slug}`,
       ].join("\n")).join("\n"),
     );
-  } else if (aasFallback.length > 1) {
+  }
+  if (useAasPrimary && aasFallback.length > 1) {
     blocks.push(
       `## REQUIRED COMPANION SKILLS (AAS LONG-TAIL) — CALL read_skill NOW:\n` +
       aasFallback.slice(1).map((a) => `- ${a.path}: ${a.summary}\n  read_skill path: ${a.path}`).join("\n"),
@@ -593,6 +808,15 @@ export function routeText(task: string, options: RouteOptions = {}) {
       `  SKILL_ROOT: ${s.root}`,
       `  read_skill path: ${s.slug}`,
     ].join("\n")));
+  }
+
+  if (differentiationNotes.length) {
+    blocks.push(
+      `Differentiation:\n` +
+      differentiationNotes.map((n) =>
+        `  - winner: ${n.winner} [reason: ${n.reason}] | specialists available: ${n.specialists.join(", ")}`,
+      ).join("\n"),
+    );
   }
 
   const roles = subagentPlan(task, chosen, categories);

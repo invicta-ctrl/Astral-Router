@@ -30,10 +30,14 @@ const HTTP = import.meta.main && process.argv.includes("--http");
 
 // ---- MCP server ----
 const INSTRUCTIONS =
-  "MANDATORY SKILL EXECUTION PROTOCOL (Astral Router): Before any non-trivial task, call route_task FIRST. " +
-  "route_task automatically loads the primary matched skill's working instructions inline AND lists any required companion skills. " +
-  "You MUST follow the auto-loaded skill, invoke read_skill for every required companion skill before editing code or answering, " +
-  "and report loaded skills in your status line. Never treat routed skills as optional suggestions. Skip only for trivial small talk. " +
+  "MANDATORY SKILL EXECUTION PROTOCOL (Astral Router — Fixed 5-Tier Hierarchy & Zero-Empty-Route Law): " +
+  "Call route_task FIRST on EVERY user turn (never skip, never emit `skills: none`). " +
+  "Tier 1 mandatory coding/writer skills (improve-codebase-architecture, software-architecture, grug-brain-skill, contrarian, subagent-driven-development) " +
+  "always activate on coding/architecture/debugging/testing/refactor/writer/orchestration prompts and are never suppressed; " +
+  "Tier 2 guarantees category-mandatory floor skills (including general floor) so every turn receives >= 1 real indexed skill; " +
+  "Tiers 3-5 add differentiated task specialists, synergy companions, and AAS long-tail fallback. " +
+  "route_task auto-loads the primary skill inline and lists required companions. You MUST follow the auto-loaded skill, " +
+  "invoke read_skill for every required companion before editing code or answering, and report loaded skills in your status line. " +
   "When finalizing a plan, decision, or artifact in a web/desktop chat, call memory_checkpoint to save a compact summary onto shelf: 'saved'.";
 
 /** client: who signed in, for a remote one. What it opens is learned from under that name only. */
@@ -53,7 +57,7 @@ export function createServer({ local, client = "remote" }: { local: boolean; cli
   // Only local clients may name a folder. A remote one can name a project this PC already knows, and nothing else.
   const asked = z.object({ task: z.string().min(1).max(4000), limit: z.number().int().min(1).max(10).optional(), stack: names, boost: names });
   server.registerTool("route_task", {
-    description: "MANDATORY FIRST STEP for any non-trivial task: matches the best non-competing skills (curated packs + automatic AAS long-tail fallback) and MCP routes, " +
+    description: "MANDATORY FIRST STEP on EVERY user turn (Zero-Empty-Route Law — never skip, never emit skills: none): matches the best non-competing skills (curated packs + automatic AAS long-tail fallback) and MCP routes, " +
       "AUTOMATICALLY LOADS the primary skill's instructions inline, and directs you to call read_skill for any required companion skills. " +
       "stack: technologies in use. boost: packs to favour." +
       (local ? " cwd: the project folder, so its stack and what was useful there count."

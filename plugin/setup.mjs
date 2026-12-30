@@ -60,18 +60,40 @@ const applyAntigravity = flags.has('--antigravity') || allProfiles;
 const syncInstructions = flags.has('--sync-instructions');
 const STALE_PLUGIN_RE = /download[\\/]mcpfs[\\/]plugin[\\/]?$/i;
 
+const BEGIN_MARKER = '<!-- BEGIN ASTRAL-ROUTER -->';
+const END_MARKER = '<!-- END ASTRAL-ROUTER -->';
+
 const GLOBAL_INSTRUCTIONS = [
-  '# Global Agent Rules (Astral Suite)',
+  '# Global Agent Rules (Astral System)',
   '',
   '1. **Canonical rules**: Follow the workspace `AGENTS.md` (and `docs/CURRENT.md` or accepted spec) as implementation authority.',
   '2. **One writer per repo**: Never edit a repo concurrently with another writer; verify lock state before writing.',
-  '3. **Startup order**: Call `astral-router` (`route_task`) first -> read compact `ai-sessions/handoffs/<slug>.md` (if present) -> read only targeted files.',
-  '4. **Handoff rule**: Before stopping, hitting usage limits, or switching sessions, update the project handoff with branch@sha, last verification result, and next exact action.',
-  '5. **Telemetry rule**: Emit `[Astral Router | cat: ... | skills: ... | tools: ...]` ONLY on the final/substantive reply AFTER calling `route_task`. Never fabricate the header, guess `cat:`, or emit `skills: none` for a real work category without calling `route_task` first (omit the banner on pure subagent-relay turns where `route_task` was not called). Never emit `cat: pending` or `skills: none yet`.',
-  '',
+  '3. **Startup order & Zero-Empty-Route**: Always call `astral-router` (`route_task`) FIRST on every turn -> read compact `ai-sessions/handoffs/<slug>.md` (if present) -> read only targeted files. Every turn receives `>= 1` real indexed skill (NEVER `skills: none`).',
+  '4. **Fixed 5-Tier Skill Hierarchy**: Tier 1 mandatory coding/writer skills (`improve-codebase-architecture`, `software-architecture`, `grug-brain-skill`, `contrarian`, `subagent-driven-development`) always apply on coding/architecture/debugging/testing/refactor/orchestration turns and are never suppressed; Tier 2 guarantees category/general floor skills; Tiers 3-5 provide differentiated specialists (`Differentiation:`), synergies, and AAS long-tail fallback.',
+  '5. **Handoff rule**: Before stopping, hitting usage limits, or switching sessions, update the project handoff with branch@sha, last verification result, and next exact action.',
+  '6. **Telemetry rule**: Emit `[Astral Router | cat: ... | skills: ... | tools: ...]` ONLY on the final/substantive reply AFTER calling `route_task`. Never fabricate the header, guess `cat:`, or emit `skills: none` (omit the banner on pure subagent-relay turns where `route_task` was not called). Never emit `cat: pending` or `skills: none yet`.',
 ].join('\n');
 
+/** Patches ONLY between <!-- BEGIN ASTRAL-ROUTER --> and <!-- END ASTRAL-ROUTER -->, preserving all surrounding user content verbatim. */
+function patchMarkedBlock(existing, block) {
+  const marked = `${BEGIN_MARKER}\n${block.trim()}\n${END_MARKER}`;
+  if (existing === null) return `${marked}\n`;
+  // The first END that has a BEGIN before it, with the nearest such BEGIN: a stray marker never pulls user text into the block.
+  for (let end = existing.indexOf(END_MARKER); end >= 0; end = existing.indexOf(END_MARKER, end + 1)) {
+    const start = end > 0 ? existing.lastIndexOf(BEGIN_MARKER, end - 1) : -1;
+    if (start >= 0) return existing.slice(0, start) + marked + existing.slice(end + END_MARKER.length);
+  }
+  const sep = existing.length === 0 ? '' : existing.endsWith('\n\n') ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
+  return `${existing}${sep}${marked}\n`;
+}
+
 const read = f => (existsSync(f) ? readFileSync(f, 'utf8') : null);
+/** For files whose own text we keep: decoding must not lose a byte. */
+const readUtf8 = f => {
+  const text = read(f);
+  if (text !== null && !readFileSync(f).equals(Buffer.from(text, 'utf8'))) throw new Error(`${f} is not UTF-8, nothing was changed`);
+  return text;
+};
 const sha = text => (text === null ? null : createHash('sha256').update(text).digest('hex'));
 const foldPath = p => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
 const dedupePaths = list => {
@@ -488,7 +510,8 @@ function apply() {
 
     if (syncInstructions) {
       const mdFile = join(dir, 'CLAUDE.md');
-      plan(mdFile, read(mdFile), GLOBAL_INSTRUCTIONS, 'instructions');
+      const oldMd = readUtf8(mdFile);
+      plan(mdFile, oldMd, patchMarkedBlock(oldMd, GLOBAL_INSTRUCTIONS), 'instructions');
     }
   }
 
@@ -535,7 +558,8 @@ function apply() {
   if (syncInstructions) {
     for (const dir of geminiDirs) {
       const mdFile = join(dir, 'GEMINI.md');
-      plan(mdFile, read(mdFile), GLOBAL_INSTRUCTIONS, 'instructions');
+      const oldMd = readUtf8(mdFile);
+      plan(mdFile, oldMd, patchMarkedBlock(oldMd, GLOBAL_INSTRUCTIONS), 'instructions');
     }
   }
 

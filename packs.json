@@ -4,6 +4,9 @@
       "name": "gstack",
       "folder": "garrytan-gstack",
       "roots": ["."],
+      "github": "garrytan/gstack",
+      "stars": 146478,
+      "categories": ["planning", "review", "shipping", "testing", "design"],
       "preferred": ["office-hours", "plan-ceo-review", "plan-design-review", "autoplan", "browse", "qa", "design-review", "review", "build-check", "gstack-ship", "land-and-deploy", "careful", "guard", "canary"],
       "alias": {
         "gstack-ship": "ship"
@@ -14,6 +17,9 @@
       "name": "mstack",
       "folder": "mattpocock-skills",
       "roots": ["skills/engineering", "skills/productivity"],
+      "github": "mattpocock/skills",
+      "stars": 361576,
+      "categories": ["planning", "architecture", "coding", "review"],
       "preferred": ["grill-me", "grilling", "to-spec", "to-tickets", "wayfinder", "domain-modeling", "codebase-design", "improve-codebase-architecture", "handoff", "retro", "teach", "wait-what", "writing-for-agents", "to-questionnaire", "research"],
       "exclude": ["setup-matt-pocock-skills"]
     },
@@ -21,6 +27,9 @@
       "name": "pstack",
       "folder": "cursor plugins",
       "roots": ["skills"],
+      "github": "cursor/plugins",
+      "stars": 31481,
+      "categories": ["review", "testing", "coding", "planning"],
       "preferred": ["poteto-mode", "blast-radius", "statechart", "create-verification-skill", "maintain-verification-skill", "create-formal-verification-skill", "no-comments", "no-prose", "show-me-your-work", "arena", "reframe", "sharpen"],
       "groups": {
         "principle-": "principles/"
@@ -31,12 +40,18 @@
       "name": "superpowers",
       "folder": "obra-superpowers",
       "roots": ["skills"],
+      "github": "obra/superpowers",
+      "stars": 345781,
+      "categories": ["debugging", "testing", "planning", "architecture", "coding"],
       "preferred": ["brainstorming", "writing-plans", "executing-plans", "subagent-driven-development", "dispatching-parallel-agents", "using-git-worktrees", "systematic-debugging", "test-driven-development", "verification-before-completion"]
     },
     {
       "name": "ecc",
       "folder": "affaan-m-ECC",
       "roots": ["skills"],
+      "github": "affaan-m/ECC",
+      "stars": 331936,
+      "categories": ["coding", "security", "testing", "architecture", "review"],
       "preferred": ["api-design", "backend-patterns", "security-review", "bun-runtime", "dmux-workflows", "mcp-dependency-review", "change-impact"],
       "exclude": ["configure-ecc"]
     },
@@ -44,36 +59,54 @@
       "name": "addyosmani",
       "folder": "addyosmani-agent-skills",
       "roots": ["skills"],
+      "github": "addyosmani/agent-skills",
+      "stars": 127505,
+      "categories": ["coding", "shipping", "design", "architecture", "review"],
       "preferred": ["accessibility-engineering", "performance-optimization", "observability-and-instrumentation", "deprecation-and-migration"]
     },
     {
       "name": "anthropics",
       "folder": "anthropics-skills",
       "roots": ["skills"],
+      "github": "anthropics/skills",
+      "stars": 213643,
+      "categories": ["coding", "architecture", "general"],
       "preferred": ["docx", "pdf", "pptx", "claude-api", "mcp-builder", "skill-creator", "doc-coauthoring"]
     },
     {
       "name": "ui-ux-pro-max",
       "folder": "nextlevelbuilder-ui-ux-pro-max",
       "roots": [".claude/skills"],
+      "github": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "stars": 176196,
+      "categories": ["design"],
       "preferred": ["ui-ux-pro-max", "design-system", "ui-styling", "brand", "slides"]
     },
     {
       "name": "taste-skill",
       "folder": "Leonxlnx-taste-skill",
       "roots": ["skills"],
+      "github": "Leonxlnx/taste-skill",
+      "stars": 135216,
+      "categories": ["design"],
       "preferred": ["taste-skill", "taste-copywriting"]
     },
     {
       "name": "ponytail",
       "folder": "DietrichGebert-ponytail",
       "roots": ["skills"],
+      "github": "DietrichGebert/ponytail",
+      "stars": 222248,
+      "categories": ["review", "coding"],
       "preferred": ["ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain", "ponytail-review", "ponytail-task-to-pr"]
     },
     {
       "name": "caveman",
       "folder": "JuliusBrussee-caveman",
       "roots": ["skills"],
+      "github": "JuliusBrussee/caveman",
+      "stars": 129534,
+      "categories": ["coding", "review", "shipping"],
       "preferred": ["cavecrew", "caveman", "caveman-commit", "caveman-compress", "caveman-discover", "caveman-evidence-review", "caveman-explore", "caveman-help", "caveman-learn", "caveman-manage", "caveman-optimize", "caveman-review", "caveman-setup", "caveman-stats", "investigate-first", "lean-build", "megacave", "migration", "safe-refactor", "surgical-patch", "ultracave", "verify-and-stop"],
       "files": ["agents/cavecrew-*.md"],
       "explicitOnly": ["caveman", "ultracave", "megacave", "caveman-review"]
@@ -82,31 +115,124 @@
       "name": "hallmark",
       "folder": "nutlope-hallmark",
       "roots": ["skills"],
+      "github": "Nutlope/hallmark",
+      "stars": 73739,
+      "categories": ["design"],
       "preferred": ["hallmark"]
     },
     {
       "name": "impeccable",
       "folder": "pbakaus-impeccable",
       "roots": [".claude/skills"],
+      "github": "pbakaus/impeccable",
+      "stars": 133452,
+      "categories": ["design"],
       "preferred": ["impeccable"]
     },
     {
       "name": "quadbio-research",
       "folder": "quadbio-research-agent-skills",
       "roots": ["skills"],
+      "github": "quadbio/research-agent-skills",
+      "stars": 1,
+      "categories": ["research"],
       "preferred": ["research-workflow"]
     },
     {
       "name": "deep-research",
       "folder": "weizhena-deep-research-skills",
       "roots": ["skills/research-en"],
+      "github": "Weizhena/Deep-Research-skills",
+      "stars": 2811,
+      "categories": ["research"],
       "preferred": ["research-deep", "research-report"]
     },
     {
       "name": "agent-research",
       "folder": "lingzhi227-agent-research-skills",
       "roots": ["skills"],
+      "github": "lingzhi227/agent-research-skills",
+      "stars": 515,
+      "categories": ["research"],
       "preferred": ["research-planning", "literature-review", "literature-search", "github-research", "experiment-design", "atomic-decomposition", "novelty-assessment", "survey-generation"]
+    },
+    {
+      "name": "cybersecurity",
+      "folder": "mukul975-Anthropic-Cybersecurity-Skills",
+      "roots": ["skills"],
+      "github": "mukul975/Anthropic-Cybersecurity-Skills",
+      "stars": 38368,
+      "categories": ["security", "soc-defense", "bug-hunting"]
+    },
+    {
+      "name": "claude-bughunter",
+      "folder": "elementalsouls-Claude-BugHunter",
+      "roots": ["skills"],
+      "github": "elementalsouls/Claude-BugHunter",
+      "stars": 41320,
+      "categories": ["bug-hunting", "security"],
+      "preferred": ["bug-bounty", "bb-methodology", "hunt-idor", "hunt-ssrf", "hunt-xss", "hunt-auth-bypass", "hunt-sqli", "web2-recon", "triage-validation", "redteam-mindset"]
+    },
+    {
+      "name": "agentic-bughunter",
+      "folder": "awarexone-Agentic-Bug-Hunter",
+      "roots": ["skills"],
+      "github": "awarexone/Agentic-Bug-Hunter",
+      "stars": 6434,
+      "categories": ["bug-hunting", "security"],
+      "preferred": ["agentic-app-audit", "mcp-server-audit", "llm-redteam", "bug-chaining", "pii-hunter", "web2-vuln-classes"]
+    },
+    {
+      "name": "contrarian",
+      "folder": "aaddrick-contrarian",
+      "roots": ["skills"],
+      "github": "aaddrick/contrarian",
+      "stars": 49,
+      "categories": ["general", "coding", "architecture", "planning", "review", "research", "security", "soc-defense", "testing"],
+      "preferred": ["contrarian"]
+    },
+    {
+      "name": "grug-brain",
+      "folder": "drsh4dow-grug-brain-skill",
+      "roots": ["."],
+      "github": "drsh4dow/grug-brain-skill",
+      "stars": 3,
+      "categories": ["general", "coding", "architecture", "debugging", "review", "planning", "design", "pc-bridge", "memory"],
+      "preferred": ["grug-brain-skill"],
+      "fileAliases": {
+        "SKILL.md": "grug-brain-skill"
+      }
+    },
+    {
+      "name": "cek",
+      "folder": "NeoLabHQ-context-engineering-kit",
+      "roots": ["skills"],
+      "files": ["agents/software-architect.md", "plugins/ddd/rules/clean-architecture-ddd.md"],
+      "fileAliases": {
+        "software-architect.md": "software-architecture",
+        "clean-architecture-ddd.md": "cek/clean-architecture-ddd"
+      },
+      "github": "NeoLabHQ/context-engineering-kit",
+      "stars": 1915,
+      "categories": ["architecture", "coding", "planning", "testing", "review"],
+      "preferred": ["context-engineering", "multi-agent-patterns", "judge-with-debate", "root-cause-tracing"]
+    },
+    {
+      "name": "composio",
+      "folder": "ComposioHQ-awesome-claude-skills",
+      "roots": [".", "document-skills", "composio-skills"],
+      "github": "ComposioHQ/awesome-claude-skills",
+      "stars": 82492,
+      "categories": ["coding", "research", "general"]
+    },
+    {
+      "name": "karpathy",
+      "folder": "multica-ai-andrej-karpathy-skills",
+      "roots": ["skills"],
+      "github": "multica-ai/andrej-karpathy-skills",
+      "stars": 244028,
+      "categories": ["coding", "architecture", "review"],
+      "preferred": ["karpathy-guidelines"]
     }
   ],
   "servers": {

@@ -63,6 +63,12 @@ export function isCortexReadingOff(dbPath?: string | null): boolean {
   }
 }
 
+// Words nearly every note has: they match everything, cost the most and say nothing.
+const COMMON = new Set(("the and for are was were has had have not but you your our this that these those with from into then than " +
+  "what when where which who why how can could should would will just please they them there here its it's").split(" "));
+// The count is only a hint for an editor hook: at most this many matches are looked at, never the whole index.
+const MAX_SCANNED = 3000;
+
 export function queryCortexReadOnly(
   query: string,
   projectSlug?: string,
@@ -85,11 +91,16 @@ export function queryCortexReadOnly(
       return { available: true, blocked: true, count: 0 };
     }
 
+    // A project without notes needs no text search. The unary + keeps SQLite on the project index.
+    if (projectSlug && !db.query("SELECT 1 FROM engrams WHERE project_slug = ? AND +private = 0 AND +redacted = 0 LIMIT 1").get(projectSlug)) {
+      return { available: true, blocked: false, count: 0 };
+    }
+
     const tokens = query
       .replace(/["*^():]/g, " ")
       .trim()
       .split(/\s+/)
-      .filter((t) => t.length >= 3)
+      .filter((t) => t.length >= 3 && !COMMON.has(t.toLowerCase()))
       .slice(0, 8)
       .map((t) => `"${t}"`)
       .join(" OR ");
@@ -98,22 +109,31 @@ export function queryCortexReadOnly(
       const row = projectSlug
         ? (db
             .query(
-              "SELECT COUNT(*) AS cnt FROM engrams WHERE private = 0 AND redacted = 0 AND project_slug = ? AND tags_json NOT LIKE '%\"layer:tool\"%'",
+              "SELECT COUNT(*) AS cnt FROM (SELECT 1 FROM engrams WHERE +private = 0 AND +redacted = 0 AND project_slug = ? AND tags_json NOT LIKE '%\"layer:tool\"%' LIMIT 21)",
             )
             .get(projectSlug) as { cnt?: number } | null)
         : (db
             .query(
-              "SELECT COUNT(*) AS cnt FROM engrams WHERE private = 0 AND redacted = 0 AND shelf = 'kept'",
+              "SELECT COUNT(*) AS cnt FROM (SELECT 1 FROM engrams WHERE private = 0 AND redacted = 0 AND shelf = 'kept' LIMIT 21)",
             )
             .get() as { cnt?: number } | null);
       return { available: true, blocked: false, count: Number(row?.cnt ?? 0) };
     }
 
+    db.exec("PRAGMA mmap_size = 1073741824;"); // mapped pages: a hook starts with a cold page cache
     const sql = projectSlug
-      ? `SELECT COUNT(*) AS cnt FROM engrams_fts f JOIN engrams e ON e.engram_id = f.engram_id
-         WHERE engrams_fts MATCH ? AND e.private = 0 AND e.redacted = 0 AND e.project_slug = ? AND e.tags_json NOT LIKE '%"layer:tool"%'`
-      : `SELECT COUNT(*) AS cnt FROM engrams_fts f JOIN engrams e ON e.engram_id = f.engram_id
-         WHERE engrams_fts MATCH ? AND e.private = 0 AND e.redacted = 0 AND e.tags_json NOT LIKE '%"layer:tool"%'`;
+      ? `SELECT COUNT(*) AS cnt FROM (
+           SELECT 1 FROM (SELECT engram_id FROM engrams_fts WHERE engrams_fts MATCH ? LIMIT ${MAX_SCANNED}) f
+           JOIN engrams e ON e.engram_id = f.engram_id
+           WHERE e.private = 0 AND e.redacted = 0 AND e.project_slug = ? AND e.tags_json NOT LIKE '%"layer:tool"%'
+           LIMIT 21
+         )`
+      : `SELECT COUNT(*) AS cnt FROM (
+           SELECT 1 FROM (SELECT engram_id FROM engrams_fts WHERE engrams_fts MATCH ? LIMIT ${MAX_SCANNED}) f
+           JOIN engrams e ON e.engram_id = f.engram_id
+           WHERE e.private = 0 AND e.redacted = 0 AND e.tags_json NOT LIKE '%"layer:tool"%'
+           LIMIT 21
+         )`;
 
     const row = (projectSlug ? db.query(sql).get(tokens, projectSlug) : db.query(sql).get(tokens)) as { cnt?: number } | null;
     return { available: true, blocked: false, count: Number(row?.cnt ?? 0) };

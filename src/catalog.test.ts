@@ -21,7 +21,7 @@ test("every skill of every pack is loaded: preferred bare, the rest <pack>/<name
   }
   expect(skills.has("gstack/ship")).toBe(false); // already loaded as gstack-ship
   for (const slug of ["gstack/gstack-upgrade", "ecc/configure-ecc", "anthropics/template"]) expect(skills.has(slug)).toBe(false);
-  expect([...skills.values()].some((s) => /composio/i.test(s.root))).toBe(false);
+  expect([...skills.values()].some((s) => s.source === "composio")).toBe(true);
   for (const s of Object.values(servers)) if (s.command === "npx") expect(s.args[1]).toMatch(/.@\d+\.\d+\.\d+$/); // pinned, never @latest
 });
 
@@ -62,9 +62,10 @@ test.each([
 
 test("non-competing multi-skill picks, bridge routing, alternatives, stack and boost", () => {
   expect(route("create a docx report").length).toBe(1);
-  // Competing design skills (taste-skill vs ui-ux-pro-max) must not both be loaded.
+  // Competing design skills (taste-skill vs ui-ux-pro-max vs hallmark vs impeccable) must not both be loaded.
   const landing = route("design a landing page").map((s) => s.slug);
-  expect(landing.length).toBe(1);
+  const designEngines = landing.filter((s) => ["taste-skill", "ui-ux-pro-max", "hallmark", "impeccable", "ecc/frontend-design-direction"].includes(s));
+  expect(designEngines.length).toBe(1);
   // Multi-part non-competing tasks can return >2 complementary skills without an artificial 2-skill cap.
   const multi = route("debug flaky worker, run security audit, and create a docx report").map((s) => s.slug);
   expect(multi.length).toBeGreaterThanOrEqual(3);
@@ -164,18 +165,18 @@ test("add: skills, packs and servers, never overwriting", () => {
 
 const suggested = (task: string) => route(task, SUGGEST).map((s) => s.slug);
 
-test("everyday requests get a skill that fits, and small talk gets none", () => {
+test("everyday requests get a skill that fits, and small talk hits the Zero-Empty-Route general floor", () => {
   // Well below what the scoring reaches (bun run audit-routing), so that adding a skill cannot fail an update.
   for (const [cases, floor] of [[TUNE, 0.85], [HELD, 0.7]] as const) {
     const result = score(cases);
     expect(result.suggested / result.total).toBeGreaterThanOrEqual(floor);
-    expect(result.quiet).toBeGreaterThanOrEqual(result.smallTalk - 1);
+    expect(result.generalFloored).toBe(result.smallTalk);
   }
 });
 
-test("words of any conversation never decide, unless they spell out a skill's name", () => {
+test("words of any conversation never pollute taskWords, while Zero-Empty-Route returns general floor unless a skill is named", () => {
   for (const task of ["no wait, not that one", "thanks, that looks much better now", "do the last one first and then the other"]) {
-    expect(suggested(task)).toEqual([]);
+    expect(suggested(task)).toEqual(["contrarian", "grug-brain-skill", "verification-before-completion"]);
     expect(taskWords(task)).toEqual([]);
   }
   expect(suggested("use wait-what on this message")).toContain("wait-what");

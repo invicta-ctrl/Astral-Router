@@ -1,13 +1,15 @@
 // The catalog: skills from the packs and custom/, learning references and the AAS long tail. Read-only.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { type Pack, packs, PACKS_ROOT } from "./packs";
+import { type Pack, PACKS_FILE, packMeta, packs, PACKS_ROOT, REPO } from "./packs";
+export { packMeta };
 
 // ---- paths ----
 const HIDDEN_DIR = /^(test|tests|fixtures|evals|\.github|\.changeset|\.git|node_modules|\.env.*)$/i;
 const HIDDEN_FILE = /^(changelog\.md|\.env.*)$|\.(tmpl|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|heic|psd|ttf|otf|woff2?|eot)$/i;
 const ENV_NAME = /^\.env/i;
 const NO_ENV = "Refused: .env files are never served.";
+const CACHE_VERSION = 1;
 
 function within(root: string, path: string) {
   const rel = relative(root, path);
@@ -51,13 +53,17 @@ export type Skill = {
   slug: string; source: string; root: string; main: string; only?: string;
   description: string; lines: number; slugWords: Set<string>; words: Set<string>;
   preferred: boolean; explicit: boolean;
+  /** Internal fast-path fields populated on disk-cache hydration to avoid allocating 5,000 Sets on short-lived hooks. */
+  _wordsPadded?: string; _slugWordsPadded?: string; _wordsCount?: number;
 };
 
 export const skills = new Map<string, Skill>();
+export const canonicalAliases = new Map<string, string[]>();
 export const missing: string[] = [];
 export const warnings: string[] = [];
 export const sources = [...packs.map((p) => p.name), "custom"];
 const taken = new Set<string>(); // lower-cased slugs, as Windows users would confuse case variants
+const skillBaseKey = new Map<string, string>(); // registered slug -> canonicalAliases key
 
 export function dirents(dir: string) {
   try {
@@ -80,37 +86,76 @@ export function words(text: string) {
 function description(text: string) {
   const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
   try {
-    const value = (Bun.YAML.parse(front) as { description?: unknown } | null)?.description;
-    if (typeof value === "string") return oneLine(value);
+    const parsed = Bun.YAML.parse(front) as { description?: unknown; title?: unknown } | null;
+    if (typeof parsed?.description === "string") return oneLine(parsed.description);
+    if (typeof parsed?.title === "string") return oneLine(parsed.title);
   } catch {
     // some upstream frontmatter is not valid YAML; fall through
   }
-  return oneLine(/^description:\s*(.*)$/m.exec(front)?.[1] ?? "");
+  const desc = oneLine(/^description:\s*(.*)$/m.exec(front)?.[1] ?? "");
+  if (desc) return desc;
+  return oneLine(/^title:\s*(.*)$/m.exec(front)?.[1] ?? "");
 }
 
-type AddOptions = { main?: string; single?: boolean; preferred?: boolean; explicit?: boolean };
-
-/** Returns false when the skill's file is absent or unreadable. */
-function add(slug: string, source: string, dir: string, { main = "SKILL.md", single = false, preferred = false, explicit = false }: AddOptions = {}) {
+function frontmatterName(text: string) {
+  const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
   try {
-    const root = realpathSync.native(dir);
-    const file = realpathSync.native(join(root, main));
+    const value = (Bun.YAML.parse(front) as { name?: unknown } | null)?.name;
+    if (typeof value === "string") return oneLine(value);
+  } catch {
+    // fall through to regex
+  }
+  return oneLine(/^name:\s*(.*)$/m.exec(front)?.[1] ?? "");
+}
+
+type AddOptions = { main?: string; single?: boolean; preferred?: boolean; explicit?: boolean; canonicalDir?: boolean };
+
+/** Returns false when the skill's file is absent or unreadable. Never silently drops duplicates. */
+function add(slug: string, source: string, dir: string, { main = "SKILL.md", single = false, preferred = false, explicit = false, canonicalDir = false }: AddOptions = {}) {
+  try {
+    if (ENV_NAME.test(basename(main))) return false;
+    const root = canonicalDir ? dir : realpathSync.native(dir);
+    const candidate = join(root, main);
+    const st = lstatSync(candidate);
+    if (!st.isFile() && !st.isSymbolicLink()) return false;
+    const file = st.isSymbolicLink() ? realpathSync.native(candidate) : candidate;
     if (!within(root, file) || ENV_NAME.test(basename(file))) return false;
     const text = readFileSync(file, "utf8");
-    const key = slug.toLowerCase();
-    if (key === "principles" || key === "aas" || taken.has(key)) {
-      const warning = `duplicate slug "${slug}" in ${source} ignored`;
-      if (!warnings.includes(warning)) warnings.push(warning);
-      return true;
+    const baseName = slug.slice(slug.lastIndexOf("/") + 1).toLowerCase();
+    const isTaken = (s: string) => {
+      const k = s.toLowerCase();
+      return k === "principles" || k === "aas" || taken.has(k);
+    };
+    let finalSlug = slug;
+    let finalPreferred = preferred;
+    if (isTaken(finalSlug)) {
+      if (!finalSlug.includes("/")) {
+        finalSlug = `${source}/${finalSlug}`;
+        finalPreferred = false;
+      }
+      if (isTaken(finalSlug)) {
+        const stem = finalSlug;
+        let n = 2;
+        while (isTaken(`${stem}-${n}`)) n++;
+        finalSlug = `${stem}-${n}`;
+        finalPreferred = false;
+      }
     }
     const about = description(text);
-    const name = slug.slice(slug.lastIndexOf("/") + 1); // the pack prefix is not a keyword
-    taken.add(key);
-    skills.set(slug, {
-      slug, source, root, main, only: single ? file : undefined, description: about, preferred, explicit,
+    const name = finalSlug.slice(finalSlug.lastIndexOf("/") + 1); // the pack prefix is not a keyword
+    taken.add(finalSlug.toLowerCase());
+    skills.set(finalSlug, {
+      slug: finalSlug, source, root, main, only: single ? file : undefined, description: about, preferred: finalPreferred, explicit,
       lines: text.replace(/\n$/, "").split("\n").length,
       slugWords: words(name), words: words(`${name} ${about}`),
     });
+    const aliases = canonicalAliases.get(baseName);
+    if (aliases) {
+      if (!aliases.includes(finalSlug)) aliases.push(finalSlug);
+    } else {
+      canonicalAliases.set(baseName, [finalSlug]);
+    }
+    skillBaseKey.set(finalSlug, baseName);
     return true;
   } catch {
     return false;
@@ -118,40 +163,117 @@ function add(slug: string, source: string, dir: string, { main = "SKILL.md", sin
 }
 
 /** The newest folder in PACKS_ROOT (or root) with this prefix. A single nested folder (GitHub archive layout) is unwrapped. */
-export function stack(prefix: string, root = PACKS_ROOT) {
+export function stack(prefix: string, root = PACKS_ROOT, silent = false) {
   const found = dirents(root)
     .filter((e) => e.isDirectory() && e.name.startsWith(prefix))
     .map((e) => join(root, e.name))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
   if (!found[0]) return undefined;
-  if (found.length > 1) warnings.push(`several "${prefix}*" folders, using ${basename(found[0])}`);
+  if (!silent && found.length > 1) warnings.push(`several "${prefix}*" folders, using ${basename(found[0])}`);
   const inner = dirents(found[0]);
   return inner.length === 1 && inner[0]!.isDirectory() ? join(found[0], inner[0]!.name) : found[0];
 }
 
-/** Every skill one level under the pack's roots: preferred ones by bare name, the rest as <pack>/<name>. */
+/** Loads skills under the pack's roots (root SKILL.md, preferred bare slugs, flat or recursive subdirectories, and file globs). */
 function loadPack(pack: Pack) {
   const source = pack.name;
-  const base = stack(pack.folder);
-  if (!base) return void missing.push(`${source}/*`);
+  const rawBase = stack(pack.folder);
+  if (!rawBase) return void missing.push(`${source}/*`);
+  let base: string;
+  try {
+    base = realpathSync.native(rawBase);
+  } catch {
+    return void missing.push(`${source}/*`);
+  }
   const explicit = (name: string) => pack.explicitOnly.includes(name);
   const done = new Set<string>();
+  const loadedPreferred = new Set<string>();
+  const realRoots = new Map<string, string>();
+  for (const root of pack.roots) {
+    try {
+      realRoots.set(root, realpathSync.native(join(base, root)));
+    } catch {
+      // missing root handled naturally
+    }
+  }
+
+  for (const root of pack.roots) {
+    const rootDir = realRoots.get(root);
+    if (!rootDir) continue;
+    const rootSkillFile = join(rootDir, "SKILL.md");
+    if (!existsSync(rootSkillFile)) continue;
+    let text = "";
+    try {
+      text = readFileSync(rootSkillFile, "utf8");
+    } catch {
+      continue;
+    }
+    const aliasSlug = pack.fileAliases["SKILL.md"];
+    const firstPreferred = pack.preferred[0];
+    const preferredFallback =
+      !aliasSlug && firstPreferred && !existsSync(join(rootDir, pack.alias[firstPreferred] ?? firstPreferred, "SKILL.md"))
+        ? firstPreferred
+        : undefined;
+    const rawSlug = aliasSlug ?? preferredFallback ?? (frontmatterName(text) || source);
+    const isPreferred = pack.preferred.includes(rawSlug) || Boolean(aliasSlug);
+    const slug = isPreferred || rawSlug.includes("/") ? rawSlug : `${source}/${rawSlug}`;
+    if (add(slug, source, rootDir, { preferred: isPreferred, explicit: explicit(rawSlug), canonicalDir: true })) {
+      done.add(rootDir);
+      if (pack.preferred.includes(rawSlug)) loadedPreferred.add(rawSlug);
+    } else {
+      missing.push(`${source}/${rawSlug}`);
+    }
+  }
+
   for (const slug of pack.preferred) {
+    if (loadedPreferred.has(slug)) continue;
     const folder = pack.alias[slug] ?? slug;
-    const dir = pack.roots.map((r) => join(base, r, folder)).find((d) => add(slug, source, d, { preferred: true, explicit: explicit(slug) }));
-    if (dir) done.add(dir);
-    else missing.push(`${source}/${slug}`);
+    const dir = pack.roots
+      .map((r) => realRoots.get(r))
+      .filter((r): r is string => Boolean(r))
+      .map((r) => join(r, folder))
+      .find((d) => add(slug, source, d, { preferred: true, explicit: explicit(slug) }));
+    if (dir) {
+      try {
+        done.add(realpathSync.native(dir));
+      } catch {
+        done.add(dir);
+      }
+    } else missing.push(`${source}/${slug}`);
   }
   const grouped = new Set<string>();
-  for (const root of pack.roots) {
-    for (const e of dirents(join(base, root))) {
-      const dir = join(base, root, e.name);
-      if (done.has(dir) || pack.exclude.includes(e.name) || !existsSync(join(dir, "SKILL.md"))) continue;
-      const [prefix, target] = Object.entries(pack.groups).find(([p]) => e.name.startsWith(p)) ?? [];
-      const slug = target ? target + e.name.slice(prefix!.length) : `${source}/${e.name}`;
-      if (target) grouped.add(target);
-      if (!add(slug, source, dir, { preferred: !!target, explicit: explicit(e.name) })) missing.push(`${source}/${slug}`);
+  const walkRoot = (dir: string, relParts: string[], dirCanonical: boolean) => {
+    for (const e of dirents(dir)) {
+      if (!e.isDirectory() && !e.isSymbolicLink()) continue;
+      if (e.name.startsWith(".") || HIDDEN_DIR.test(e.name) || pack.exclude.includes(e.name)) continue;
+      const nextDir = join(dir, e.name);
+      const isLink = e.isSymbolicLink();
+      if (isLink) {
+        try {
+          if (!statSync(nextDir).isDirectory()) continue;
+        } catch {
+          continue;
+        }
+      }
+      if (done.has(nextDir)) continue;
+      const nextCanonical = dirCanonical && !isLink;
+      const nextRel = [...relParts, e.name];
+      const relSlug = nextRel.join("/");
+      const [prefix, target] = nextRel.length === 1
+        ? (Object.entries(pack.groups).find(([p]) => e.name.startsWith(p)) ?? [])
+        : [];
+      const slug = target ? target + e.name.slice(prefix!.length) : `${source}/${relSlug}`;
+      if (add(slug, source, nextDir, { preferred: !!target, explicit: explicit(e.name) || explicit(relSlug), canonicalDir: nextCanonical })) {
+        if (target) grouped.add(target);
+        done.add(nextDir);
+      } else if (pack.recursive) {
+        walkRoot(nextDir, nextRel, nextCanonical);
+      }
     }
+  };
+  for (const root of pack.roots) {
+    const realRoot = realRoots.get(root);
+    if (realRoot) walkRoot(realRoot, [], true);
   }
   for (const target of Object.values(pack.groups)) {
     if (!grouped.has(target)) missing.push(`${source}/${target.replace(/\/$/, "")}`);
@@ -160,14 +282,499 @@ function loadPack(pack: Pack) {
     const dir = join(base, dirname(pattern));
     const glob = new RegExp(`^${basename(pattern).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
     for (const e of dirents(dir)) {
-      const slug = e.name.replace(/\.md$/i, "");
-      if (glob.test(e.name) && !add(slug, source, dir, { main: e.name, single: true, preferred: true, explicit: explicit(slug) })) {
+      if (!glob.test(e.name)) continue;
+      const aliasTarget = pack.fileAliases[e.name] ?? pack.fileAliases[pattern];
+      const slug = aliasTarget ?? e.name.replace(/\.md$/i, "");
+      const isPreferred = !slug.includes("/") || pack.preferred.includes(slug);
+      if (!add(slug, source, dir, { main: e.name, single: true, preferred: isPreferred, explicit: explicit(slug) })) {
         missing.push(`${source}/${e.name}`);
       }
     }
   }
 }
-packs.forEach(loadPack);
+
+// ---- deterministic mtime+size-validated catalog disk cache ----
+// Compact tuple encoding cuts catalog-cache.json from ~2.6MB to ~750KB (~10-15ms hydrate).
+type CachedSkillTuple = [
+  slug: string,
+  source: string,
+  relRoot: string,
+  main: string,
+  onlyRel: string,
+  description: string,
+  lines: number,
+  slugWordsStr: string,
+  wordsStr: string,
+  flags: number,
+  baseKey: string,
+];
+
+type CachedPackCheck = {
+  name: string;
+  base: string;
+  baseMtimeMs: number;
+  roots: Array<{ path: string; mtimeMs: number }>;
+};
+
+type CatalogCachePayload = {
+  version: number;
+  packsRoot: string;
+  packsStat: string;
+  rootDirCount: number;
+  packChecks: CachedPackCheck[];
+  aasPart: string;
+  skills: CachedSkillTuple[];
+  canonicalAliases: [string, string[]][];
+  missing: string[];
+  warnings: string[];
+  refs: [string, string][];
+  skillDf: Record<string, number>;
+  skillAvgWords: number;
+  aasCount: number;
+  aasRare: Record<string, number>;
+  aasKeyWords: string[];
+  aasProblem: string;
+};
+
+// Single directory listing of PACKS_ROOT shared by stack lookups during startup fingerprinting.
+const rootDirs = dirents(PACKS_ROOT).filter((e) => e.isDirectory()).map((e) => e.name);
+
+function stackFast(prefix: string): string | undefined {
+  const matched = rootDirs.filter((n) => n.startsWith(prefix)).map((n) => join(PACKS_ROOT, n));
+  if (!matched.length) return undefined;
+  if (matched.length > 1) matched.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  const top = matched[0]!;
+  const inner = dirents(top);
+  return inner.length === 1 && inner[0]!.isDirectory() ? join(top, inner[0]!.name) : top;
+}
+
+function resolveAasIndexFile(root: string | undefined): { file: string; mtimeMs: number; size: number } | null {
+  if (!root) return null;
+  for (const file of [join(root, "skills_index.json"), join(root, "data", "skills_index.json")]) {
+    try {
+      const st = statSync(file);
+      if (st.isFile()) return { file, mtimeMs: st.mtimeMs, size: st.size };
+    } catch {
+      // try fallback
+    }
+  }
+  return null;
+}
+
+function currentPacksStat(): string {
+  try {
+    const st = statSync(PACKS_FILE);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+const aasRoot = process.env.AAS_ROOT || stackFast("sickn33-agentic-awesome-skills");
+const aasIndexMeta = resolveAasIndexFile(aasRoot);
+const currentAasPart = aasIndexMeta ? `${aasIndexMeta.file}@${aasIndexMeta.mtimeMs}:${aasIndexMeta.size}` : "aas=none";
+const packsStatNow = currentPacksStat();
+
+function computePackChecks(): CachedPackCheck[] {
+  return packs.map((p) => {
+    const base = stackFast(p.folder) ?? "";
+    if (!base) return { name: p.name, base: "", baseMtimeMs: -1, roots: [] };
+    let baseMtimeMs = -1;
+    try {
+      baseMtimeMs = statSync(base).mtimeMs;
+    } catch {
+      baseMtimeMs = -1;
+    }
+    const roots = p.roots.map((r) => {
+      const rd = join(base, r);
+      try {
+        return { path: rd, mtimeMs: statSync(rd).mtimeMs };
+      } catch {
+        return { path: rd, mtimeMs: -1 };
+      }
+    });
+    return { name: p.name, base, baseMtimeMs, roots };
+  });
+}
+
+function packChecksStillValid(checks: CachedPackCheck[]): boolean {
+  if (checks.length !== packs.length) return false;
+  for (let i = 0; i < checks.length; i++) {
+    const c = checks[i]!;
+    if (c.name !== packs[i]!.name) return false;
+    if (!c.base) {
+      if (stackFast(packs[i]!.folder)) return false;
+      continue;
+    }
+    try {
+      if (statSync(c.base).mtimeMs !== c.baseMtimeMs) return false;
+    } catch {
+      return false;
+    }
+    for (const r of c.roots) {
+      let cur = -1;
+      try {
+        cur = statSync(r.path).mtimeMs;
+      } catch {
+        cur = -1;
+      }
+      if (cur !== r.mtimeMs) return false;
+    }
+  }
+  return true;
+}
+
+function resolveCachePath(): string | null {
+  if (process.env.ASTRAL_CATALOG_CACHE?.toLowerCase() === "off") return null;
+  try {
+    const dir = process.env.ASTRAL_DATA ? join(process.env.ASTRAL_DATA) : join(REPO, "data");
+    mkdirSync(dir, { recursive: true });
+    return join(dir, "catalog-cache.json");
+  } catch {
+    return null;
+  }
+}
+
+let cachedAasStats: { count: number; rare: Record<string, number>; keyWords: Set<string> | null; keyWordsArr?: string[]; problem: string } | null = null;
+let cachedSkillDf: { df: Record<string, number>; average: number; packCount: number } | null = null;
+let cacheHit = false;
+let cacheFileUsed: string | null = null;
+
+export function getCachedSkillDf(): { df: Record<string, number>; average: number; packCount: number } | null {
+  return cachedSkillDf;
+}
+
+export function catalogCacheStatus() {
+  return {
+    hit: cacheHit,
+    path: cacheFileUsed,
+    disabled: process.env.ASTRAL_CATALOG_CACHE?.toLowerCase() === "off",
+  };
+}
+
+export const refs = new Map<string, string>();
+let refsLoadedFromCache = false;
+
+function loadRefsFromDisk() {
+  const books = stackFast("EbookFoundation-free-programming-books");
+  for (const [id, file] of [
+    ["books-by-language", "books/free-programming-books-langs.md"],
+    ["books-by-subject", "books/free-programming-books-subjects.md"],
+    ["courses-en", "courses/free-courses-en.md"],
+    ["cheatsheets", "more/free-programming-cheatsheets.md"],
+    ["interactive-tutorials", "more/free-programming-interactive-tutorials-en.md"],
+    ["playgrounds", "more/free-programming-playgrounds.md"],
+  ] as const) {
+    try {
+      const real = realpathSync.native(join(books!, file));
+      if (!within(realpathSync.native(books!), real) || ENV_NAME.test(basename(real))) throw new Error();
+      refs.set(id, real);
+    } catch {
+      missing.push(`ref/${id}`);
+    }
+  }
+}
+
+class HydratedSkill implements Skill {
+  slug: string;
+  source: string;
+  root: string;
+  main: string;
+  only?: string;
+  description: string;
+  lines: number;
+  preferred: boolean;
+  explicit: boolean;
+  _wordsPadded: string;
+  _slugWordsPadded: string;
+  _wordsCount: number;
+  private _swStr: string;
+  private _wStr: string;
+  private _swCache: Set<string> | null = null;
+  private _wCache: Set<string> | null = null;
+
+  constructor(
+    slug: string,
+    source: string,
+    root: string,
+    main: string,
+    only: string | undefined,
+    description: string,
+    lines: number,
+    swStr: string,
+    wStr: string,
+    preferred: boolean,
+    explicit: boolean,
+  ) {
+    this.slug = slug;
+    this.source = source;
+    this.root = root;
+    this.main = main;
+    if (only) this.only = only;
+    this.description = description;
+    this.lines = lines;
+    this.preferred = preferred;
+    this.explicit = explicit;
+    this._swStr = swStr;
+    this._wStr = wStr;
+    this._wordsPadded = wStr ? ` ${wStr} ` : " ";
+    this._slugWordsPadded = swStr ? ` ${swStr} ` : " ";
+    let wordsCount = 0;
+    if (wStr) {
+      wordsCount = 1;
+      for (let i = 0; i < wStr.length; i++) if (wStr.charCodeAt(i) === 32) wordsCount++;
+    }
+    this._wordsCount = wordsCount;
+  }
+
+  get slugWords(): Set<string> {
+    return (this._swCache ??= this._swStr ? new Set(this._swStr.split(" ")) : new Set());
+  }
+  set slugWords(v: Set<string>) {
+    this._swCache = v;
+  }
+
+  get words(): Set<string> {
+    return (this._wCache ??= this._wStr ? new Set(this._wStr.split(" ")) : new Set());
+  }
+  set words(v: Set<string>) {
+    this._wCache = v;
+  }
+}
+
+function tryHydrateCache(cachePath: string): boolean {
+  try {
+    if (!existsSync(cachePath)) return false;
+    const raw = JSON.parse(readFileSync(cachePath, "utf8")) as Partial<CatalogCachePayload>;
+    if (
+      !raw ||
+      raw.version !== CACHE_VERSION + 3 ||
+      raw.packsRoot !== PACKS_ROOT ||
+      raw.packsStat !== packsStatNow ||
+      raw.rootDirCount !== rootDirs.length ||
+      raw.aasPart !== currentAasPart ||
+      !Array.isArray(raw.packChecks) ||
+      !Array.isArray(raw.skills) ||
+      !Array.isArray(raw.canonicalAliases) ||
+      !Array.isArray(raw.missing) ||
+      !Array.isArray(raw.warnings)
+    ) {
+      return false;
+    }
+    if (!packChecksStillValid(raw.packChecks)) return false;
+
+    for (let i = 0; i < raw.skills.length; i++) {
+      const t = raw.skills[i]!;
+      if (!Array.isArray(t) || typeof t[0] !== "string" || typeof t[2] !== "string") return false;
+      const [slug, source, relRoot, main, onlyRel, desc, lines, swStr, wStr, flags, baseKey] = t;
+      const root = isAbsolute(relRoot) ? relRoot : join(PACKS_ROOT, relRoot);
+      const only = onlyRel ? (isAbsolute(onlyRel) ? onlyRel : join(PACKS_ROOT, onlyRel)) : undefined;
+      taken.add(slug.toLowerCase());
+      skills.set(slug, new HydratedSkill(
+        slug, source, root, main, only, desc, lines, swStr, wStr, (flags & 1) !== 0, (flags & 2) !== 0,
+      ));
+      const resolvedBase = baseKey || slug.slice(slug.lastIndexOf("/") + 1).toLowerCase();
+      skillBaseKey.set(slug, resolvedBase);
+      const list = canonicalAliases.get(resolvedBase);
+      if (list) list.push(slug);
+      else canonicalAliases.set(resolvedBase, [slug]);
+    }
+    missing.push(...raw.missing);
+    warnings.push(...raw.warnings);
+    if (Array.isArray(raw.refs)) {
+      for (const [id, file] of raw.refs) refs.set(id, file);
+      refsLoadedFromCache = true;
+    }
+    if (raw.skillDf && typeof raw.skillDf === "object" && typeof raw.skillAvgWords === "number") {
+      cachedSkillDf = { df: raw.skillDf, average: raw.skillAvgWords, packCount: raw.skills.length };
+    }
+    if (raw.aasRare && typeof raw.aasRare === "object" && Array.isArray(raw.aasKeyWords) && typeof raw.aasCount === "number") {
+      cachedAasStats = {
+        count: raw.aasCount,
+        rare: raw.aasRare,
+        keyWords: null,
+        keyWordsArr: raw.aasKeyWords,
+        problem: typeof raw.aasProblem === "string" ? raw.aasProblem : "",
+      };
+    }
+    return true;
+  } catch {
+    skills.clear();
+    taken.clear();
+    canonicalAliases.clear();
+    skillBaseKey.clear();
+    refs.clear();
+    refsLoadedFromCache = false;
+    missing.length = 0;
+    warnings.length = 0;
+    cachedSkillDf = null;
+    cachedAasStats = null;
+    return false;
+  }
+}
+
+function writeCatalogCache(cachePath: string, packChecks: CachedPackCheck[], aasStats: { count: number; rare: Record<string, number>; keyWords: Set<string>; problem: string }) {
+  const tmpFile = `${cachePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    const toRel = (p: string) => {
+      const r = relative(PACKS_ROOT, p);
+      return r && !r.startsWith("..") && !isAbsolute(r) ? r : p;
+    };
+    const skillDfObj: Record<string, number> = Object.create(null);
+    let totalWords = 0;
+    for (const s of skills.values()) {
+      totalWords += s.words.size;
+      for (const w of s.words) skillDfObj[w] = (skillDfObj[w] ?? 0) + 1;
+    }
+    const payload: CatalogCachePayload = {
+      version: CACHE_VERSION + 3,
+      packsRoot: PACKS_ROOT,
+      packsStat: packsStatNow,
+      rootDirCount: rootDirs.length,
+      packChecks,
+      aasPart: currentAasPart,
+      skills: [...skills.values()].map((s): CachedSkillTuple => [
+        s.slug,
+        s.source,
+        toRel(s.root),
+        s.main,
+        s.only ? toRel(s.only) : "",
+        s.description,
+        s.lines,
+        [...s.slugWords].join(" "),
+        [...s.words].join(" "),
+        (s.preferred ? 1 : 0) | (s.explicit ? 2 : 0),
+        skillBaseKey.get(s.slug) ?? s.slug.slice(s.slug.lastIndexOf("/") + 1).toLowerCase(),
+      ]),
+      canonicalAliases: [],
+      missing: [...missing],
+      warnings: [...warnings],
+      refs: [...refs.entries()],
+      skillDf: skillDfObj,
+      skillAvgWords: totalWords / (skills.size || 1),
+      aasCount: aasStats.count,
+      aasRare: aasStats.rare,
+      aasKeyWords: [...aasStats.keyWords],
+      aasProblem: aasStats.problem,
+    };
+    writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
+    renameSync(tmpFile, cachePath);
+  } catch {
+    try {
+      rmSync(tmpFile, { force: true });
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+// ---- tier 2: AAS long tail, indexed from one JSON file, lazily hydrated on cache hits ----
+type AasEntry = { id: string; path: string; name: string; description: string; category: string; tags?: string[] };
+let aasLoaded = false;
+let aasProblem = "";
+
+function loadAasRaw(target: Map<string, AasEntry>) {
+  if (aasLoaded) return;
+  aasLoaded = true;
+  if (aasIndexMeta) {
+    try {
+      for (const e of JSON.parse(readFileSync(aasIndexMeta.file, "utf8")) as AasEntry[]) {
+        if (typeof e?.id === "string" && typeof e.path === "string") Map.prototype.set.call(target, e.id, e);
+      }
+    } catch {
+      // parser message is not logged as it can quote file content
+    }
+  }
+  aasProblem = target.size ? "" : "AAS catalog unavailable: skills_index.json is missing or unreadable (set AAS_ROOT).";
+  if (aasProblem && !warnings.includes(aasProblem)) warnings.push(aasProblem);
+}
+
+class LazyAasMap extends Map<string, AasEntry> {
+  private ensure() {
+    if (!aasLoaded) loadAasRaw(this);
+  }
+  override get size() {
+    this.ensure();
+    return super.size;
+  }
+  override get(key: string) {
+    this.ensure();
+    return super.get(key);
+  }
+  override has(key: string) {
+    this.ensure();
+    return super.has(key);
+  }
+  override set(key: string, value: AasEntry) {
+    this.ensure();
+    return super.set(key, value);
+  }
+  override delete(key: string) {
+    this.ensure();
+    return super.delete(key);
+  }
+  override clear() {
+    aasLoaded = true;
+    return super.clear();
+  }
+  override keys() {
+    this.ensure();
+    return super.keys();
+  }
+  override values() {
+    this.ensure();
+    return super.values();
+  }
+  override entries() {
+    this.ensure();
+    return super.entries();
+  }
+  override forEach(cb: (value: AasEntry, key: string, map: Map<string, AasEntry>) => void, thisArg?: unknown) {
+    this.ensure();
+    return super.forEach(cb, thisArg);
+  }
+  override [Symbol.iterator]() {
+    this.ensure();
+    return super[Symbol.iterator]();
+  }
+}
+
+export const aas: Map<string, AasEntry> = new LazyAasMap();
+
+function computeAasWordStats(): { count: number; rare: Record<string, number>; keyWords: Set<string>; problem: string } {
+  const rare: Record<string, number> = Object.create(null);
+  const keyWords = new Set<string>();
+  for (const e of aas.values()) {
+    for (const w of words(`${e.id} ${e.description ?? ""}`)) rare[w] = (rare[w] ?? 0) + 1;
+    for (const w of words(e.id)) keyWords.add(w);
+  }
+  return { count: aas.size, rare, keyWords, problem: aasProblem };
+}
+
+export function getAasWordStats(): { count: number; rare: Record<string, number>; keyWords: Set<string> } {
+  if (!cachedAasStats) {
+    const computed = computeAasWordStats();
+    cachedAasStats = computed;
+    return computed;
+  }
+  const keyWords = (cachedAasStats.keyWords ??= new Set(cachedAasStats.keyWordsArr ?? []));
+  return { count: cachedAasStats.count, rare: cachedAasStats.rare, keyWords };
+}
+
+// Hydrate from deterministic disk cache or scan disk + write cache atomically.
+const cachePath = resolveCachePath();
+cacheFileUsed = cachePath;
+if (cachePath && tryHydrateCache(cachePath)) {
+  cacheHit = true;
+  aasProblem = (cachedAasStats as { problem: string } | null)?.problem ?? "";
+  if (!refsLoadedFromCache) loadRefsFromDisk();
+} else {
+  packs.forEach(loadPack);
+  loadRefsFromDisk();
+  const aasStats = computeAasWordStats();
+  cachedAasStats = aasStats;
+  if (cachePath) writeCatalogCache(cachePath, computePackChecks(), aasStats);
+}
 
 /** Bumped whenever the set of skills changes, so that anything derived from it can be rebuilt. */
 export let version = 0;
@@ -196,53 +803,26 @@ export function refresh() {
     if (s.source !== "custom") continue;
     skills.delete(s.slug);
     taken.delete(s.slug.toLowerCase());
+    const baseKey = skillBaseKey.get(s.slug);
+    if (baseKey) {
+      skillBaseKey.delete(s.slug);
+      const list = canonicalAliases.get(baseKey);
+      if (list) {
+        const next = list.filter((x) => x !== s.slug);
+        if (next.length) canonicalAliases.set(baseKey, next);
+        else canonicalAliases.delete(baseKey);
+      }
+    }
   }
   for (const [name, dir] of found) add(name, "custom", dir, { preferred: true });
   version++;
 }
 refresh();
 
-// ---- learning references (never routed) ----
-export const refs = new Map<string, string>();
-const books = stack("EbookFoundation-free-programming-books");
-for (const [id, file] of [
-  ["books-by-language", "books/free-programming-books-langs.md"],
-  ["books-by-subject", "books/free-programming-books-subjects.md"],
-  ["courses-en", "courses/free-courses-en.md"],
-  ["cheatsheets", "more/free-programming-cheatsheets.md"],
-  ["interactive-tutorials", "more/free-programming-interactive-tutorials-en.md"],
-  ["playgrounds", "more/free-programming-playgrounds.md"],
-] as const) {
-  try {
-    const real = realpathSync.native(join(books!, file));
-    if (!within(realpathSync.native(books!), real) || ENV_NAME.test(basename(real))) throw new Error();
-    refs.set(id, real);
-  } catch {
-    missing.push(`ref/${id}`);
-  }
-}
-
-// ---- tier 2: AAS long tail, indexed from one JSON file, never walked, never routed ----
-type AasEntry = { id: string; path: string; name: string; description: string; category: string; tags?: string[] };
-export const aas = new Map<string, AasEntry>();
-const aasRoot = process.env.AAS_ROOT || stack("sickn33-agentic-awesome-skills");
-for (const file of aasRoot ? [join(aasRoot, "skills_index.json"), join(aasRoot, "data", "skills_index.json")] : []) {
-  try {
-    for (const e of JSON.parse(readFileSync(file, "utf8")) as AasEntry[]) {
-      if (typeof e?.id === "string" && typeof e.path === "string") aas.set(e.id, e);
-    }
-    break;
-  } catch {
-    // try the fallback location; the parser's message is not logged as it can quote file content
-  }
-}
-const aasProblem = aas.size ? "" : "AAS catalog unavailable: skills_index.json is missing or unreadable (set AAS_ROOT).";
-if (aasProblem) warnings.push(aasProblem);
-
 /** The index is untrusted: the folder comes from its path field and must stay inside <AAS_ROOT>/skills. */
 function aasSkill(id: string): Skill {
-  if (aasProblem) throw new Error(aasProblem);
   const entry = aas.get(id);
+  if (aasProblem) throw new Error(aasProblem);
   if (!entry) throw new Error(`Unknown AAS id "${id}". Use search_longtail.`);
   let root: string, base: string;
   try {
@@ -259,7 +839,8 @@ function aasSkill(id: string): Skill {
 }
 
 export function searchLongtail(query: string, limit = 5) {
-  if (aasProblem) throw new Error(aasProblem);
+  const count = aas.size;
+  if (aasProblem || count === 0) throw new Error(aasProblem || "AAS catalog unavailable.");
   const wanted = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!wanted.length) throw new Error("Empty query.");
   const hits: { e: AasEntry; score: number }[] = [];
@@ -279,11 +860,14 @@ export function searchLongtail(query: string, limit = 5) {
 }
 
 // ---- operations shared by tools and resources ----
-/** Splits a path into the skill it names and the rest. Slugs have one part, or two (<pack>/<name>). */
+/** Splits a path into the skill it names and the rest. Supports bare, <pack>/<name>, and multi-segment <pack>/<sub/path> slugs. */
 function locate(parts: string[]) {
   if (parts[0] === "aas" && parts.length > 1) return { skill: aasSkill(parts[1]!), rest: parts.slice(2) };
-  const two = parts.length > 1 ? skills.get(`${parts[0]}/${parts[1]}`) : undefined;
-  return two ? { skill: two, rest: parts.slice(2) } : { skill: skills.get(parts[0] ?? ""), rest: parts.slice(1) };
+  for (let i = parts.length; i >= 1; i--) {
+    const hit = skills.get(parts.slice(0, i).join("/"));
+    if (hit) return { skill: hit, rest: parts.slice(i) };
+  }
+  return { skill: undefined, rest: parts.slice(1) };
 }
 
 const isMainFile = (rest: string[]) => !rest.length || (rest.length === 1 && rest[0] === "SKILL.md");

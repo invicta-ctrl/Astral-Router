@@ -1,7 +1,7 @@
 // Learning from use. Temporary data folders and invented skills; the installed packs are only read.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
@@ -284,8 +284,12 @@ async function finish(child: ReturnType<typeof spawn>) {
 test("no prompt text reaches the database, from the hook or the server", async () => {
   const app = join(root, "private");
   mkdirSync(join(app, ".git"), { recursive: true });
+  mkdirSync(data, { recursive: true });
+  // Start the hook with the catalog cache it has in real use: scanning every pack anew takes seconds on a busy PC.
+  const warm = join(import.meta.dir, "..", "data", "catalog-cache.json");
+  if (existsSync(warm)) copyFileSync(warm, join(data, "catalog-cache.json"));
   const secret = ["sk", "-proj-", "Zq8xPlmN4vTr9wKd2bHs7yGaXc3"].join("");
-  const prompt = `tell Zebediah Quillfeather that the zorbflux gaskets key is ${secret} before Tuesday`;
+  const prompt = `tell Zebediah Quillfeather that the zorbflux gaskets key is ${secret} before Thursday`;
   const hook = await finish(spawn([cli, "route"], JSON.stringify({ cwd: app, prompt })));
   expect(hook).toMatchObject({ code: 0, err: "" });
   expect(hook.out).toContain("skills that fit:");
@@ -303,7 +307,7 @@ test("no prompt text reaches the database, from the hook or the server", async (
   expect(existsSync(join(data, "memory.db-wal"))).toBe(true);
   for (const file of readdirSync(data)) {
     const bytes = readFileSync(join(data, file)).toString("latin1").toLowerCase();
-    for (const word of ["zebediah", "quillfeather", "zq8xplmn", "tuesday", "key is"]) expect(bytes, `${file}: ${word}`).not.toContain(word);
+    for (const word of ["zebediah", "quillfeather", "zq8xplmn", "thursday", "key is"]) expect(bytes, `${file}: ${word}`).not.toContain(word);
   }
 });
 
@@ -388,10 +392,11 @@ test("index, gaps and forget-learning", () => {
   expect(rebuildIfDue(T0 + DAY + 21 * HOUR)).toBe(true); // 10 new reads
   expect(index().topics.zorbflux).toEqual({ skill: "plinth-gadget", uses: 10 });
 
-  // a topic only the long tail knows: route_task finds nothing, then an aas skill is opened
+  // a topic only the long tail knows: route_task has no direct curated match (falls back to general floor), then an aas skill is opened
   const covered = (w: string) => [...skills.values()].some((s) => s.words.has(w));
+  const generalFloor = new Set(["contrarian", "grug-brain-skill", "verification-before-completion"]);
   const [id, word] = [...aas.keys()].flatMap((id) => id.split("-").map((w) => [id, w] as const))
-    .find(([id, w]) => w.length > 6 && [...words(w)].every((x) => !covered(x)) && route(w).length === 0 && readable(id))!;
+    .find(([id, w]) => w.length > 6 && [...words(w)].every((x) => !covered(x)) && route(w).every((s) => generalFloor.has(s.slug)) && readable(id))!;
   const [stem] = [...words(word)];
   localRoute(word, {});
   expect(rows("kind = 'gap'").map((e) => e.words)).toEqual([stem!]);

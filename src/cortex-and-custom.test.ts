@@ -24,14 +24,14 @@ test("custom pack auto-discovers dropped router/custom/<skill>/SKILL.md without 
   );
 
   try {
-    refresh(true);
+    refresh();
     const listed = fsList("custom");
     expect(listed).toContain("zz-custom-probe-skill");
     const routed = routeText("xylophone calibration workflow");
     expect(routed).toContain("zz-custom-probe-skill");
   } finally {
     rmSync(customSkillDir, { recursive: true, force: true });
-    refresh(true);
+    refresh();
   }
 });
 
@@ -66,7 +66,7 @@ test("fail-closed kill switch: READING_OFF and WRITING_OFF short-circuit with ze
   ) => {
     handlers.set(name, cb);
     return origRegister(name, config as never, cb as never);
-  }) as typeof server.registerTool;
+  }) as unknown as typeof server.registerTool;
 
   registerMemory(server, mockManager);
 
@@ -119,7 +119,7 @@ test("zero split memory.db: when Cortex manager is active and unreachable, memor
   ) => {
     handlers.set(name, cb);
     return origRegister(name, config as never, cb as never);
-  }) as typeof server.registerTool;
+  }) as unknown as typeof server.registerTool;
 
   registerMemory(server, unavailableManager);
 
@@ -180,7 +180,7 @@ test("registerMemory returns cortex.text when ok without parsed.data, forwards k
   ) => {
     handlers.set(name, cb);
     return origRegister(name, config as never, cb as never);
-  }) as typeof server.registerTool;
+  }) as unknown as typeof server.registerTool;
 
   registerMemory(server, mockManager);
 
