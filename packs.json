@@ -246,6 +246,11 @@
       "args": ["-y", "@playwright/mcp@0.0.88", "--headless", "--isolated"],
       "description": "Drive a browser: navigate, click, type, snapshot, screenshot (headless, temporary profile)"
     },
+    "agent-desktop": {
+      "command": "npx",
+      "args": ["-y", "agent-desktop@1.4.1", "mcp"],
+      "description": "Operate native Windows programs: read windows, click, type, launch, close (background mode, never takes the mouse)"
+    },
     "shadcn": {
       "command": "npx",
       "args": ["-y", "shadcn@4.24.1", "mcp"],
