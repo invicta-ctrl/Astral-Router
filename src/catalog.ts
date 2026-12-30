@@ -1,7 +1,7 @@
 // The catalog: skills from the packs and custom/, learning references and the AAS long tail. Read-only.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { type Pack, PACKS_FILE, packMeta, packs, PACKS_ROOT, REPO } from "./packs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { loadPacks, type Pack, PACKS_FILE, packMeta, packs, PACKS_ROOT, REPO } from "./packs";
 export { packMeta };
 
 // ---- paths ----
@@ -9,7 +9,7 @@ const HIDDEN_DIR = /^(test|tests|fixtures|evals|\.github|\.changeset|\.git|node_
 const HIDDEN_FILE = /^(changelog\.md|\.env.*)$|\.(tmpl|png|jpe?g|gif|webp|svg|ico|bmp|tiff?|avif|heic|psd|ttf|otf|woff2?|eot)$/i;
 const ENV_NAME = /^\.env/i;
 const NO_ENV = "Refused: .env files are never served.";
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 6;
 
 function within(root: string, path: string) {
   const rel = relative(root, path);
@@ -18,6 +18,7 @@ function within(root: string, path: string) {
 
 /** Real path of parts under skill.root, or a refusal. The only way skill files are reached. */
 function resolveIn(skill: Skill, parts: string[]) {
+  if (!skill.root) throw new Error("Refused: hook-only catalog cannot serve files.");
   if (parts.some((p) => ENV_NAME.test(p))) throw new Error(NO_ENV);
   let real: string;
   try {
@@ -191,7 +192,9 @@ function loadPack(pack: Pack) {
   const realRoots = new Map<string, string>();
   for (const root of pack.roots) {
     try {
-      realRoots.set(root, realpathSync.native(join(base, root)));
+      const realRoot = realpathSync.native(join(base, root));
+      if (!within(base, realRoot)) continue;
+      realRoots.set(root, realRoot);
     } catch {
       // missing root handled naturally
     }
@@ -201,10 +204,13 @@ function loadPack(pack: Pack) {
     const rootDir = realRoots.get(root);
     if (!rootDir) continue;
     const rootSkillFile = join(rootDir, "SKILL.md");
-    if (!existsSync(rootSkillFile)) continue;
     let text = "";
     try {
-      text = readFileSync(rootSkillFile, "utf8");
+      const st = lstatSync(rootSkillFile);
+      if (!st.isFile() && !st.isSymbolicLink()) continue;
+      const realFile = st.isSymbolicLink() ? realpathSync.native(rootSkillFile) : rootSkillFile;
+      if (!within(rootDir, realFile) || ENV_NAME.test(basename(realFile))) continue;
+      text = readFileSync(realFile, "utf8");
     } catch {
       continue;
     }
@@ -242,51 +248,62 @@ function loadPack(pack: Pack) {
     } else missing.push(`${source}/${slug}`);
   }
   const grouped = new Set<string>();
-  const walkRoot = (dir: string, relParts: string[], dirCanonical: boolean) => {
+  const walked = new Set<string>();
+  const walkRoot = (dir: string, relParts: string[]) => {
     for (const e of dirents(dir)) {
       if (!e.isDirectory() && !e.isSymbolicLink()) continue;
       if (e.name.startsWith(".") || HIDDEN_DIR.test(e.name) || pack.exclude.includes(e.name)) continue;
       const nextDir = join(dir, e.name);
-      const isLink = e.isSymbolicLink();
-      if (isLink) {
-        try {
-          if (!statSync(nextDir).isDirectory()) continue;
-        } catch {
-          continue;
-        }
+      let realNext: string;
+      try {
+        realNext = realpathSync.native(nextDir);
+        if (!statSync(realNext).isDirectory()) continue;
+      } catch {
+        continue;
       }
-      if (done.has(nextDir)) continue;
-      const nextCanonical = dirCanonical && !isLink;
+      if (!within(base, realNext)) continue;
+      if (done.has(realNext) || walked.has(realNext)) continue;
       const nextRel = [...relParts, e.name];
       const relSlug = nextRel.join("/");
       const [prefix, target] = nextRel.length === 1
         ? (Object.entries(pack.groups).find(([p]) => e.name.startsWith(p)) ?? [])
         : [];
       const slug = target ? target + e.name.slice(prefix!.length) : `${source}/${relSlug}`;
-      if (add(slug, source, nextDir, { preferred: !!target, explicit: explicit(e.name) || explicit(relSlug), canonicalDir: nextCanonical })) {
+      if (add(slug, source, realNext, { preferred: !!target, explicit: explicit(e.name) || explicit(relSlug), canonicalDir: true })) {
         if (target) grouped.add(target);
-        done.add(nextDir);
+        done.add(realNext);
       } else if (pack.recursive) {
-        walkRoot(nextDir, nextRel, nextCanonical);
+        walked.add(realNext);
+        walkRoot(realNext, nextRel);
       }
     }
   };
   for (const root of pack.roots) {
     const realRoot = realRoots.get(root);
-    if (realRoot) walkRoot(realRoot, [], true);
+    if (realRoot) {
+      walked.add(realRoot);
+      walkRoot(realRoot, []);
+    }
   }
   for (const target of Object.values(pack.groups)) {
     if (!grouped.has(target)) missing.push(`${source}/${target.replace(/\/$/, "")}`);
   }
   for (const pattern of pack.files) {
-    const dir = join(base, dirname(pattern));
+    const rawDir = join(base, dirname(pattern));
+    let dir: string;
+    try {
+      dir = realpathSync.native(rawDir);
+      if (!within(base, dir)) continue;
+    } catch {
+      continue;
+    }
     const glob = new RegExp(`^${basename(pattern).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
     for (const e of dirents(dir)) {
       if (!glob.test(e.name)) continue;
       const aliasTarget = pack.fileAliases[e.name] ?? pack.fileAliases[pattern];
       const slug = aliasTarget ?? e.name.replace(/\.md$/i, "");
       const isPreferred = !slug.includes("/") || pack.preferred.includes(slug);
-      if (!add(slug, source, dir, { main: e.name, single: true, preferred: isPreferred, explicit: explicit(slug) })) {
+      if (!add(slug, source, dir, { main: e.name, single: true, preferred: isPreferred, explicit: explicit(slug), canonicalDir: true })) {
         missing.push(`${source}/${e.name}`);
       }
     }
@@ -397,6 +414,36 @@ function computePackChecks(): CachedPackCheck[] {
   });
 }
 
+function hookPackChecksValid(checks: CachedPackCheck[]): boolean {
+  if (!checks.length) return false;
+  for (let i = 0; i < checks.length; i++) {
+    const c = checks[i];
+    if (!c || typeof c !== "object" || typeof c.name !== "string" || typeof c.base !== "string" || typeof c.baseMtimeMs !== "number" || !Array.isArray(c.roots)) {
+      return false;
+    }
+    if (!c.base) continue;
+    try {
+      if (statSync(c.base).mtimeMs !== c.baseMtimeMs) return false;
+    } catch {
+      return false;
+    }
+    for (const r of c.roots) {
+      if (!r || typeof r.path !== "string" || typeof r.mtimeMs !== "number") return false;
+      let cur = -1;
+      try { cur = statSync(r.path).mtimeMs; } catch { cur = -1; }
+      if (cur !== r.mtimeMs) return false;
+    }
+  }
+  return true;
+}
+
+function ensurePacksLoaded() {
+  if (packs.length) return;
+  const loaded = loadPacks();
+  packs.push(...loaded.packs);
+  for (const p of loaded.packs) packMeta.set(p.name, p);
+}
+
 function packChecksStillValid(checks: CachedPackCheck[]): boolean {
   if (checks.length !== packs.length) return false;
   for (let i = 0; i < checks.length; i++) {
@@ -435,7 +482,7 @@ function resolveCachePath(): string | null {
   }
 }
 
-let cachedAasStats: { count: number; rare: Record<string, number>; keyWords: Set<string> | null; keyWordsArr?: string[]; problem: string } | null = null;
+let cachedAasStats: { count: number; rare: Record<string, number>; keyWords: Set<string> | null; keyWordsArr?: string[]; keyWordsPadded?: string; problem: string } | null = null;
 let cachedSkillDf: { df: Record<string, number>; average: number; packCount: number } | null = null;
 let cacheHit = false;
 let cacheFileUsed: string | null = null;
@@ -505,6 +552,7 @@ class HydratedSkill implements Skill {
     wStr: string,
     preferred: boolean,
     explicit: boolean,
+    precomputedWordsCount?: number,
   ) {
     this.slug = slug;
     this.source = source;
@@ -519,12 +567,16 @@ class HydratedSkill implements Skill {
     this._wStr = wStr;
     this._wordsPadded = wStr ? ` ${wStr} ` : " ";
     this._slugWordsPadded = swStr ? ` ${swStr} ` : " ";
-    let wordsCount = 0;
-    if (wStr) {
-      wordsCount = 1;
-      for (let i = 0; i < wStr.length; i++) if (wStr.charCodeAt(i) === 32) wordsCount++;
+    if (precomputedWordsCount !== undefined) {
+      this._wordsCount = precomputedWordsCount;
+    } else {
+      let wordsCount = 0;
+      if (wStr) {
+        wordsCount = 1;
+        for (let i = 0; i < wStr.length; i++) if (wStr.charCodeAt(i) === 32) wordsCount++;
+      }
+      this._wordsCount = wordsCount;
     }
-    this._wordsCount = wordsCount;
   }
 
   get slugWords(): Set<string> {
@@ -542,13 +594,192 @@ class HydratedSkill implements Skill {
   }
 }
 
+type HookSkillTuple = [
+  slug: string,
+  source: string,
+  shortDesc: string,
+  slugWordsStr: string,
+  wordsStr: string,
+  flags: number,
+  wordsCount: number,
+];
+
+type HookCachePayload = {
+  version: number;
+  packsRoot: string;
+  packsStat: string;
+  rootDirCount: number;
+  packChecks: CachedPackCheck[];
+  aasPart: string;
+  packCategories: Record<string, string[]>;
+  skills: HookSkillTuple[];
+  dupAliases: [string, string[]][];
+  skillDf: Record<string, number>;
+  skillAvgWords: number;
+};
+
+const HOOK_HINT_SLUGS = new Set([
+  "improve-codebase-architecture", "software-architecture", "grug-brain-skill", "contrarian", "subagent-driven-development", "teach",
+  "writing-plans", "research-deep", "research-report", "systematic-debugging", "test-driven-development", "verification-before-completion",
+  "ui-ux-pro-max", "accessibility-engineering", "security-review", "bug-bounty", "agentic-app-audit",
+  "cybersecurity/building-incident-response-playbook", "aisoc-soc-playbooks", "review",
+  "addyosmani/git-workflow-and-versioning", "gstack-ship", "land-and-deploy", "hallmark", "impeccable", "taste-skill",
+  "ecc/frontend-design-direction", "ecc/database-migrations", "ecc/market-research", "ecc/competitive-platform-analysis",
+  "addyosmani/code-simplification", "addyosmani/ci-cd-and-automation", "addyosmani/documentation-and-adrs",
+  "agent-research/citation-management", "agent-research/figure-generation", "anthropics/xlsx", "anthropics/canvas-design",
+  "ui-ux-pro-max/banner-design", "gstack/design-motion", "gstack/diagram", "pstack/unslop",
+]);
+
+const HOOK_SKILL_PROTO = {
+  get slugWords(): Set<string> {
+    const self = this as unknown as { _swStr: string; _swCache?: Set<string> };
+    return (self._swCache ??= self._swStr ? new Set(self._swStr.split(" ")) : new Set());
+  },
+  set slugWords(v: Set<string>) {
+    (this as unknown as { _swCache?: Set<string> })._swCache = v;
+  },
+  get words(): Set<string> {
+    const self = this as unknown as { _wStr: string; _wCache?: Set<string> };
+    return (self._wCache ??= self._wStr ? new Set(self._wStr.split(" ")) : new Set());
+  },
+  set words(v: Set<string>) {
+    (this as unknown as { _wCache?: Set<string> })._wCache = v;
+  },
+};
+
+function makeHookSkill(
+  slug: string,
+  source: string,
+  shortDesc: string,
+  swStr: string,
+  wStr: string,
+  flags: number,
+  wordsCount: number,
+): Skill {
+  const obj = Object.create(HOOK_SKILL_PROTO) as Skill & { _swStr: string; _wStr: string };
+  obj.slug = slug;
+  obj.source = source;
+  obj.root = "";
+  obj.main = "SKILL.md";
+  obj.description = shortDesc;
+  obj.lines = 0;
+  obj.preferred = (flags & 1) !== 0;
+  obj.explicit = (flags & 2) !== 0;
+  obj._swStr = swStr;
+  obj._wStr = wStr;
+  obj._slugWordsPadded = swStr ? ` ${swStr} ` : " ";
+  obj._wordsPadded = wStr ? ` ${wStr} ` : " ";
+  obj._wordsCount = wordsCount;
+  return obj;
+}
+
+function resolveHookCachePath(cachePath: string | null): string | null {
+  return cachePath ? join(dirname(cachePath), "hook-cache.json") : null;
+}
+
+function resetCatalogState() {
+  skills.clear();
+  taken.clear();
+  canonicalAliases.clear();
+  skillBaseKey.clear();
+  refs.clear();
+  refsLoadedFromCache = false;
+  missing.length = 0;
+  warnings.length = 0;
+  cachedSkillDf = null;
+  cachedAasStats = null;
+}
+
+function isSafeRelCachePath(p: string, allowEmpty = false): boolean {
+  if (!p) return allowEmpty;
+  if (isAbsolute(p) || /[\0]/.test(p) || /^[A-Za-z]:/.test(p)) return false;
+  return !p.split(/[\\/]/).some((seg) => seg === ".." || ENV_NAME.test(seg));
+}
+
+function tryHydrateHookCache(hookCachePath: string): boolean {
+  try {
+    if (!existsSync(hookCachePath)) return false;
+    const raw = JSON.parse(readFileSync(hookCachePath, "utf8")) as Partial<HookCachePayload>;
+    if (
+      !raw ||
+      raw.version !== CACHE_VERSION ||
+      raw.packsRoot !== PACKS_ROOT ||
+      raw.packsStat !== packsStatNow ||
+      raw.rootDirCount !== rootDirs.length ||
+      raw.aasPart !== currentAasPart ||
+      !Array.isArray(raw.packChecks) ||
+      !Array.isArray(raw.skills) ||
+      !Array.isArray(raw.dupAliases) ||
+      !raw.packCategories || typeof raw.packCategories !== "object" || Array.isArray(raw.packCategories)
+    ) {
+      return false;
+    }
+    if (!hookPackChecksValid(raw.packChecks)) return false;
+
+    for (let i = 0; i < raw.skills.length; i++) {
+      const t = raw.skills[i];
+      if (
+        !Array.isArray(t) || t.length < 7 ||
+        typeof t[0] !== "string" || !t[0] ||
+        typeof t[1] !== "string" || !t[1] ||
+        typeof t[2] !== "string" ||
+        typeof t[3] !== "string" ||
+        typeof t[4] !== "string" ||
+        typeof t[5] !== "number" || !Number.isInteger(t[5]) || t[5] < 0 ||
+        typeof t[6] !== "number" || !Number.isInteger(t[6]) || t[6] < 0
+      ) {
+        resetCatalogState();
+        return false;
+      }
+      const [slug, source, shortDesc, swStr, wStr, flags, wordsCount] = t;
+      taken.add(slug.toLowerCase());
+      // Hook-only entries carry no filesystem paths so they can never be used to read files.
+      skills.set(slug, makeHookSkill(slug, source, shortDesc, swStr, wStr, flags, wordsCount));
+    }
+    for (const pair of raw.dupAliases) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || !Array.isArray(pair[1]) || !pair[1].every((s) => typeof s === "string")) {
+        resetCatalogState();
+        return false;
+      }
+      canonicalAliases.set(pair[0], pair[1]);
+    }
+    for (const [name, cats] of Object.entries(raw.packCategories)) {
+      if (Array.isArray(cats) && cats.every((c) => typeof c === "string")) {
+        packMeta.set(name, { name, folder: "", roots: [], preferred: [], alias: {}, exclude: [], groups: {}, files: [], explicitOnly: [], recursive: false, categories: cats, fileAliases: {} });
+      }
+    }
+    refsLoadedFromCache = true;
+    if (raw.skillDf !== undefined) {
+      if (!raw.skillDf || typeof raw.skillDf !== "object" || Array.isArray(raw.skillDf)) {
+        resetCatalogState();
+        return false;
+      }
+      for (const v of Object.values(raw.skillDf)) {
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+          resetCatalogState();
+          return false;
+        }
+      }
+      if (typeof raw.skillAvgWords === "number" && Number.isFinite(raw.skillAvgWords)) {
+        cachedSkillDf = { df: raw.skillDf, average: raw.skillAvgWords, packCount: raw.skills.length };
+      }
+    }
+    // Stub AAS stats so hook-only routing never parses the multi-MB skills_index.json.
+    cachedAasStats = { count: 0, rare: Object.create(null), keyWords: null, keyWordsPadded: " ", problem: "" };
+    return true;
+  } catch {
+    resetCatalogState();
+    return false;
+  }
+}
+
 function tryHydrateCache(cachePath: string): boolean {
   try {
     if (!existsSync(cachePath)) return false;
     const raw = JSON.parse(readFileSync(cachePath, "utf8")) as Partial<CatalogCachePayload>;
     if (
       !raw ||
-      raw.version !== CACHE_VERSION + 3 ||
+      raw.version !== CACHE_VERSION ||
       raw.packsRoot !== PACKS_ROOT ||
       raw.packsStat !== packsStatNow ||
       raw.rootDirCount !== rootDirs.length ||
@@ -557,21 +788,73 @@ function tryHydrateCache(cachePath: string): boolean {
       !Array.isArray(raw.skills) ||
       !Array.isArray(raw.canonicalAliases) ||
       !Array.isArray(raw.missing) ||
-      !Array.isArray(raw.warnings)
+      !Array.isArray(raw.warnings) ||
+      !Array.isArray(raw.refs)
     ) {
       return false;
     }
     if (!packChecksStillValid(raw.packChecks)) return false;
+    if (!raw.missing.every((m) => typeof m === "string") || !raw.warnings.every((w) => typeof w === "string")) {
+      return false;
+    }
 
+    const realPacksRoot = realpathSync.native(PACKS_ROOT);
+    const allowedPackBases: string[] = [];
+    for (const p of packs) {
+      const rawBase = stackFast(p.folder);
+      if (!rawBase) continue;
+      try {
+        const realBase = realpathSync.native(rawBase);
+        if (within(realPacksRoot, realBase)) allowedPackBases.push(realBase);
+      } catch {
+        // missing pack base
+      }
+    }
     for (let i = 0; i < raw.skills.length; i++) {
-      const t = raw.skills[i]!;
-      if (!Array.isArray(t) || typeof t[0] !== "string" || typeof t[2] !== "string") return false;
+      const t = raw.skills[i];
+      if (
+        !Array.isArray(t) || t.length < 11 ||
+        typeof t[0] !== "string" || !t[0] ||
+        typeof t[1] !== "string" || !t[1] ||
+        typeof t[2] !== "string" || !t[2] ||
+        typeof t[3] !== "string" || !t[3] ||
+        typeof t[4] !== "string" ||
+        typeof t[5] !== "string" ||
+        typeof t[6] !== "number" || !Number.isFinite(t[6]) || t[6] < 0 ||
+        typeof t[7] !== "string" ||
+        typeof t[8] !== "string" ||
+        typeof t[9] !== "number" || !Number.isInteger(t[9]) || t[9] < 0 ||
+        typeof t[10] !== "string"
+      ) {
+        resetCatalogState();
+        return false;
+      }
       const [slug, source, relRoot, main, onlyRel, desc, lines, swStr, wStr, flags, baseKey] = t;
-      const root = isAbsolute(relRoot) ? relRoot : join(PACKS_ROOT, relRoot);
-      const only = onlyRel ? (isAbsolute(onlyRel) ? onlyRel : join(PACKS_ROOT, onlyRel)) : undefined;
+      if (!isSafeRelCachePath(relRoot) || !isSafeRelCachePath(onlyRel, true) || !isSafeRelCachePath(main) || !main.toLowerCase().endsWith(".md")) {
+        resetCatalogState();
+        return false;
+      }
+      const realRoot = realpathSync.native(resolve(realPacksRoot, relRoot));
+      if (
+        realRoot === realPacksRoot ||
+        !within(realPacksRoot, realRoot) ||
+        !allowedPackBases.some((b) => within(b, realRoot)) ||
+        ENV_NAME.test(basename(realRoot))
+      ) {
+        resetCatalogState();
+        return false;
+      }
+      let realOnly: string | undefined;
+      if (onlyRel) {
+        realOnly = realpathSync.native(resolve(realPacksRoot, onlyRel));
+        if (!within(realRoot, realOnly) || ENV_NAME.test(basename(realOnly))) {
+          resetCatalogState();
+          return false;
+        }
+      }
       taken.add(slug.toLowerCase());
       skills.set(slug, new HydratedSkill(
-        slug, source, root, main, only, desc, lines, swStr, wStr, (flags & 1) !== 0, (flags & 2) !== 0,
+        slug, source, realRoot, main, realOnly, desc, lines, swStr, wStr, (flags & 1) !== 0, (flags & 2) !== 0,
       ));
       const resolvedBase = baseKey || slug.slice(slug.lastIndexOf("/") + 1).toLowerCase();
       skillBaseKey.set(slug, resolvedBase);
@@ -579,16 +862,44 @@ function tryHydrateCache(cachePath: string): boolean {
       if (list) list.push(slug);
       else canonicalAliases.set(resolvedBase, [slug]);
     }
+    const booksDir = stackFast("EbookFoundation-free-programming-books");
+    const realBooks = booksDir ? realpathSync.native(booksDir) : null;
+    for (const entry of raw.refs) {
+      if (
+        !Array.isArray(entry) || entry.length !== 2 ||
+        typeof entry[0] !== "string" || !entry[0] ||
+        typeof entry[1] !== "string" || !entry[1] ||
+        !realBooks
+      ) {
+        resetCatalogState();
+        return false;
+      }
+      const realRef = realpathSync.native(entry[1]);
+      if (!within(realBooks, realRef) || ENV_NAME.test(basename(realRef))) {
+        resetCatalogState();
+        return false;
+      }
+      refs.set(entry[0], realRef);
+    }
+    refsLoadedFromCache = true;
     missing.push(...raw.missing);
     warnings.push(...raw.warnings);
-    if (Array.isArray(raw.refs)) {
-      for (const [id, file] of raw.refs) refs.set(id, file);
-      refsLoadedFromCache = true;
+    if (raw.skillDf !== undefined) {
+      if (!raw.skillDf || typeof raw.skillDf !== "object" || Array.isArray(raw.skillDf)) {
+        resetCatalogState();
+        return false;
+      }
+      for (const v of Object.values(raw.skillDf)) {
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+          resetCatalogState();
+          return false;
+        }
+      }
+      if (typeof raw.skillAvgWords === "number" && Number.isFinite(raw.skillAvgWords)) {
+        cachedSkillDf = { df: raw.skillDf, average: raw.skillAvgWords, packCount: raw.skills.length };
+      }
     }
-    if (raw.skillDf && typeof raw.skillDf === "object" && typeof raw.skillAvgWords === "number") {
-      cachedSkillDf = { df: raw.skillDf, average: raw.skillAvgWords, packCount: raw.skills.length };
-    }
-    if (raw.aasRare && typeof raw.aasRare === "object" && Array.isArray(raw.aasKeyWords) && typeof raw.aasCount === "number") {
+    if (raw.aasRare && typeof raw.aasRare === "object" && !Array.isArray(raw.aasRare) && Array.isArray(raw.aasKeyWords) && typeof raw.aasCount === "number" && Number.isFinite(raw.aasCount)) {
       cachedAasStats = {
         count: raw.aasCount,
         rare: raw.aasRare,
@@ -599,22 +910,15 @@ function tryHydrateCache(cachePath: string): boolean {
     }
     return true;
   } catch {
-    skills.clear();
-    taken.clear();
-    canonicalAliases.clear();
-    skillBaseKey.clear();
-    refs.clear();
-    refsLoadedFromCache = false;
-    missing.length = 0;
-    warnings.length = 0;
-    cachedSkillDf = null;
-    cachedAasStats = null;
+    resetCatalogState();
     return false;
   }
 }
 
 function writeCatalogCache(cachePath: string, packChecks: CachedPackCheck[], aasStats: { count: number; rare: Record<string, number>; keyWords: Set<string>; problem: string }) {
   const tmpFile = `${cachePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  const hookCachePath = resolveHookCachePath(cachePath);
+  const hookTmpFile = hookCachePath ? `${hookCachePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}` : null;
   try {
     const toRel = (p: string) => {
       const r = relative(PACKS_ROOT, p);
@@ -622,48 +926,72 @@ function writeCatalogCache(cachePath: string, packChecks: CachedPackCheck[], aas
     };
     const skillDfObj: Record<string, number> = Object.create(null);
     let totalWords = 0;
+    const skillTuples: CachedSkillTuple[] = [];
+    const hookTuples: HookSkillTuple[] = [];
     for (const s of skills.values()) {
       totalWords += s.words.size;
       for (const w of s.words) skillDfObj[w] = (skillDfObj[w] ?? 0) + 1;
+      const swStr = [...s.slugWords].join(" ");
+      const wStr = [...s.words].join(" ");
+      const flags = (s.preferred ? 1 : 0) | (s.explicit ? 2 : 0);
+      const baseKey = skillBaseKey.get(s.slug) ?? s.slug.slice(s.slug.lastIndexOf("/") + 1).toLowerCase();
+      skillTuples.push([s.slug, s.source, toRel(s.root), s.main, s.only ? toRel(s.only) : "", s.description, s.lines, swStr, wStr, flags, baseKey]);
+      const shortDesc = s.description.length > 74 ? s.description.slice(0, 74) : s.description;
+      if (s.preferred || s.source === "custom" || !s.slug.includes("/") || HOOK_HINT_SLUGS.has(s.slug)) {
+        hookTuples.push([s.slug, s.source, shortDesc, swStr, wStr, flags, s.words.size]);
+      }
     }
+    const hookSlugSet = new Set(hookTuples.map((t) => t[0]));
+    const dupAliases: [string, string[]][] = [];
+    for (const [k, v] of canonicalAliases.entries()) {
+      if (v.length >= 2 && v.some((slug) => hookSlugSet.has(slug))) dupAliases.push([k, v]);
+    }
+    const skillAvgWords = totalWords / (skills.size || 1);
+    const aasKeyWords = [...aasStats.keyWords];
     const payload: CatalogCachePayload = {
-      version: CACHE_VERSION + 3,
+      version: CACHE_VERSION,
       packsRoot: PACKS_ROOT,
       packsStat: packsStatNow,
       rootDirCount: rootDirs.length,
       packChecks,
       aasPart: currentAasPart,
-      skills: [...skills.values()].map((s): CachedSkillTuple => [
-        s.slug,
-        s.source,
-        toRel(s.root),
-        s.main,
-        s.only ? toRel(s.only) : "",
-        s.description,
-        s.lines,
-        [...s.slugWords].join(" "),
-        [...s.words].join(" "),
-        (s.preferred ? 1 : 0) | (s.explicit ? 2 : 0),
-        skillBaseKey.get(s.slug) ?? s.slug.slice(s.slug.lastIndexOf("/") + 1).toLowerCase(),
-      ]),
+      skills: skillTuples,
       canonicalAliases: [],
       missing: [...missing],
       warnings: [...warnings],
       refs: [...refs.entries()],
       skillDf: skillDfObj,
-      skillAvgWords: totalWords / (skills.size || 1),
+      skillAvgWords,
       aasCount: aasStats.count,
       aasRare: aasStats.rare,
-      aasKeyWords: [...aasStats.keyWords],
+      aasKeyWords,
       aasProblem: aasStats.problem,
     };
     writeFileSync(tmpFile, JSON.stringify(payload), "utf8");
     renameSync(tmpFile, cachePath);
+    if (hookCachePath && hookTmpFile) {
+      const packCategories: Record<string, string[]> = {};
+      for (const p of packs) if (p.categories.length) packCategories[p.name] = p.categories;
+      const hookPayload: HookCachePayload = {
+        version: CACHE_VERSION,
+        packsRoot: PACKS_ROOT,
+        packsStat: packsStatNow,
+        rootDirCount: rootDirs.length,
+        packChecks,
+        aasPart: currentAasPart,
+        packCategories,
+        skills: hookTuples,
+        dupAliases,
+        skillDf: skillDfObj,
+        skillAvgWords,
+      };
+      writeFileSync(hookTmpFile, JSON.stringify(hookPayload), "utf8");
+      renameSync(hookTmpFile, hookCachePath);
+    }
   } catch {
-    try {
-      rmSync(tmpFile, { force: true });
-    } catch {
-      // ignore cleanup error
+    for (const f of [tmpFile, hookTmpFile]) {
+      if (!f) continue;
+      try { rmSync(f, { force: true }); } catch { /* ignore cleanup error */ }
     }
   }
 }
@@ -751,34 +1079,68 @@ function computeAasWordStats(): { count: number; rare: Record<string, number>; k
   return { count: aas.size, rare, keyWords, problem: aasProblem };
 }
 
+export function getAasRareStats(): { count: number; rare: Record<string, number> } {
+  if (!cachedAasStats) {
+    const computed = computeAasWordStats();
+    cachedAasStats = computed;
+    return computed;
+  }
+  return { count: cachedAasStats.count, rare: cachedAasStats.rare };
+}
+
+export function hasAasKeyWord(word: string): boolean {
+  if (!cachedAasStats) {
+    const computed = computeAasWordStats();
+    cachedAasStats = computed;
+    return computed.keyWords.has(word);
+  }
+  if (cachedAasStats.keyWords) return cachedAasStats.keyWords.has(word);
+  const padded = (cachedAasStats.keyWordsPadded ??= ` ${(cachedAasStats.keyWordsArr ?? []).join(" ")} `);
+  return padded.includes(` ${word} `);
+}
+
 export function getAasWordStats(): { count: number; rare: Record<string, number>; keyWords: Set<string> } {
   if (!cachedAasStats) {
     const computed = computeAasWordStats();
     cachedAasStats = computed;
     return computed;
   }
-  const keyWords = (cachedAasStats.keyWords ??= new Set(cachedAasStats.keyWordsArr ?? []));
-  return { count: cachedAasStats.count, rare: cachedAasStats.rare, keyWords };
+  if (!cachedAasStats.keyWords) {
+    if (cachedAasStats.keyWordsArr) cachedAasStats.keyWords = new Set(cachedAasStats.keyWordsArr);
+    else {
+      const trimmed = (cachedAasStats.keyWordsPadded ?? "").trim();
+      cachedAasStats.keyWords = trimmed ? new Set(trimmed.split(" ")) : new Set();
+    }
+  }
+  return { count: cachedAasStats.count, rare: cachedAasStats.rare, keyWords: cachedAasStats.keyWords };
 }
 
 // Hydrate from deterministic disk cache or scan disk + write cache atomically.
 const cachePath = resolveCachePath();
+const hookCachePath = resolveHookCachePath(cachePath);
+const hookOnlyMode = process.env.ASTRAL_HOOK_ONLY === "1";
 cacheFileUsed = cachePath;
-if (cachePath && tryHydrateCache(cachePath)) {
+if (hookOnlyMode && hookCachePath && tryHydrateHookCache(hookCachePath)) {
   cacheHit = true;
-  aasProblem = (cachedAasStats as { problem: string } | null)?.problem ?? "";
-  if (!refsLoadedFromCache) loadRefsFromDisk();
 } else {
-  packs.forEach(loadPack);
-  loadRefsFromDisk();
-  const aasStats = computeAasWordStats();
-  cachedAasStats = aasStats;
-  if (cachePath) writeCatalogCache(cachePath, computePackChecks(), aasStats);
+  ensurePacksLoaded();
+  if (cachePath && tryHydrateCache(cachePath)) {
+    cacheHit = true;
+    aasProblem = (cachedAasStats as { problem: string } | null)?.problem ?? "";
+    if (!refsLoadedFromCache) loadRefsFromDisk();
+  } else {
+    packs.forEach(loadPack);
+    loadRefsFromDisk();
+    const aasStats = computeAasWordStats();
+    cachedAasStats = aasStats;
+    if (cachePath) writeCatalogCache(cachePath, computePackChecks(), aasStats);
+  }
 }
 
 /** Bumped whenever the set of skills changes, so that anything derived from it can be rebuilt. */
 export let version = 0;
 let customStamp = "";
+export const hasCustomSkills = () => customStamp.length > 0;
 
 /** Re-reads custom/ (and CUSTOM_SKILLS_ROOT) when a skill there was added, removed or edited. */
 export function refresh() {
@@ -786,12 +1148,25 @@ export function refresh() {
   let stamp = "";
   for (const custom of [join(PACKS_ROOT, "custom"), process.env.CUSTOM_SKILLS_ROOT]) {
     if (!custom) continue;
-    for (const e of dirents(custom)) {
-      const dir = join(custom, e.name);
+    let realCustom: string;
+    try {
+      realCustom = realpathSync.native(custom);
+    } catch {
+      continue;
+    }
+    for (const e of dirents(realCustom)) {
+      const dir = join(realCustom, e.name);
       try {
-        const file = statSync(join(dir, "SKILL.md"));
-        stamp += `${dir}|${file.mtimeMs}|${file.size}\n`;
-        found.push([e.name, dir]);
+        const realDir = realpathSync.native(dir);
+        if (realDir === realCustom || !within(realCustom, realDir) || ENV_NAME.test(basename(realDir))) continue;
+        const skillFile = join(realDir, "SKILL.md");
+        const st = lstatSync(skillFile);
+        if (!st.isFile() && !st.isSymbolicLink()) continue;
+        const realFile = st.isSymbolicLink() ? realpathSync.native(skillFile) : skillFile;
+        if (!within(realDir, realFile) || ENV_NAME.test(basename(realFile))) continue;
+        const file = statSync(realFile);
+        stamp += `${realDir}|${file.mtimeMs}|${file.size}\n`;
+        found.push([e.name, realDir]);
       } catch {
         // no SKILL.md: not a skill
       }

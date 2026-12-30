@@ -2,7 +2,7 @@
 // Precomputes overlap structures once per catalog version bump using inverted posting lists on informative tokens,
 // giving O(K) per-query differentiation with zero O(N^2) per-query lag.
 import { canonicalAliases, packMeta, type Skill, skills, version } from "./catalog";
-import { categoryStarBoost, STAR_REGISTRY, starWeight } from "./star-registry";
+import { categoryStarBoost, STAR_REGISTRY } from "./star-registry";
 import { CONFLICT_GROUPS } from "./synergies";
 
 export type CandidateMatch = {
@@ -37,15 +37,16 @@ type OverlapIndex = {
   conflictPeers: Map<string, Set<string>>;
   postingList: Map<string, Skill[]> | null;
   skillCategories: Map<string, Set<string>>;
-  jaccardCache: Map<string, Set<string>>;
 };
 
 let overlapIndex: OverlapIndex | null = null;
 
+const starKey = (s: Skill) => (s.source === "custom" ? s.slug : s.source);
+
 function skillCats(s: Skill): Set<string> {
   const cats = new Set<string>();
   for (const c of packMeta.get(s.source)?.categories ?? []) cats.add(c);
-  for (const c of STAR_REGISTRY[s.source]?.primary_categories ?? []) cats.add(c);
+  for (const c of STAR_REGISTRY[starKey(s)]?.primary_categories ?? []) cats.add(c);
   return cats;
 }
 
@@ -115,7 +116,6 @@ function getBaseIndex(): OverlapIndex {
     conflictPeers,
     postingList: null,
     skillCategories: new Map(),
-    jaccardCache: new Map(),
   };
   return overlapIndex;
 }
@@ -160,19 +160,32 @@ export function areOverlapping(a: Skill, b: Skill): boolean {
 
 // ---- Level 1: Explicit user naming ----
 const baseSlug = (slug: string) => slug.slice(slug.lastIndexOf("/") + 1);
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function isExplicitlyNamed(m: CandidateMatch, text: string): boolean {
-  if (m.spelled) return true;
+export function hasBoundedToken(text: string, token: string): boolean {
+  return new RegExp(`(?:^|[^a-z0-9_/-])${escapeRe(token)}(?:$|[^a-z0-9_/-])`).test(text);
+}
+
+/**
+ * Returns 2 for an explicit qualified `<pack>/<slug>` match, 1 for a token-bounded bare match, or 0 otherwise.
+ * Suppresses bare-basename matches to 0 whenever a sibling alias has a qualified `<pack>/<slug>` verbatim in `text`.
+ */
+function explicitNameRank(m: CandidateMatch, text: string): number {
   const lowerSlug = m.s.slug.toLowerCase();
-  if (text.includes(lowerSlug)) return true;
+  if (lowerSlug.includes("/") && hasBoundedToken(text, lowerSlug)) return 2;
+
   const bare = baseSlug(lowerSlug);
-  if (bare.length >= 4 && (text.includes(bare) || text.includes(bare.replaceAll("-", " ")))) {
-    // Only treat bare name as explicit if it has a hyphen or appears as an exact token
-    if (bare.includes("-") || new RegExp(`\\b${bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text)) {
-      return true;
-    }
+  const siblings = canonicalAliases.get(bare);
+  if (siblings && siblings.some((sib) => sib !== m.s.slug && sib.includes("/") && hasBoundedToken(text, sib.toLowerCase()))) {
+    return 0;
   }
-  return false;
+
+  if (m.spelled) return 1;
+  if (bare.length >= 4) {
+    if (hasBoundedToken(text, bare)) return 1;
+    if (bare.includes("-") && hasBoundedToken(text, bare.replaceAll("-", " "))) return 1;
+  }
+  return 0;
 }
 
 // ---- Level 3: Specialist vs generalist domain specificity ----
@@ -213,7 +226,7 @@ function domainSpecificityScore(s: Skill, categories: string[], text: string): n
   if (CONTRARIAN_RE.test(text) && s.slug === "contrarian") score += 3;
 
   // Pack category alignment bonus: specialist pack matching active category beats unaligned generalist
-  const packCats = STAR_REGISTRY[s.source]?.primary_categories ?? packMeta.get(s.source)?.categories ?? [];
+  const packCats = STAR_REGISTRY[starKey(s)]?.primary_categories ?? packMeta.get(s.source)?.categories ?? [];
   if (categories.length && packCats.some((c) => categories.includes(c))) {
     score += 1;
   }
@@ -236,13 +249,11 @@ function scorePeer(
   mandatorySlugs: Set<string>,
   learned?: Map<string, LearnedHint>,
 ): RankedPeer {
-  const star = categories.length
-    ? categoryStarBoost(m.s.source, categories)
-    : starWeight(m.s.source);
+  const star = categories.length ? categoryStarBoost(starKey(m.s), categories) : 0;
   const learnedDelta = Math.max(-0.35, Math.min(0.35, learned?.get(m.s.slug)?.strength ?? 0));
   return {
     m,
-    explicit: isExplicitlyNamed(m, text) ? 1 : 0,
+    explicit: explicitNameRank(m, text),
     mandatory: mandatorySlugs.has(m.s.slug) ? 1 : 0,
     specificity: domainSpecificityScore(m.s, categories, text),
     star,

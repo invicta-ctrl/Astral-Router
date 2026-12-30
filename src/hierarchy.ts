@@ -34,7 +34,7 @@ export const TIER2_CATEGORY_FLOOR: Record<string, readonly string[]> = {
 };
 
 const TIER1_CATEGORIES = new Set(["coding", "architecture", "debugging", "testing"]);
-const TIER1_PROMPT_RE = /\b(refactor\w*|writer|implement\w*|orchestrat\w*|subagent\w*|codebase|architect\w*|build\s+(?:a|an|the)\s+(?:app|service|api|module|feature|tool|mcp|worker|cli|system|component))\b/i;
+const TIER1_PROMPT_RE = /\b(refactor\w*|writer|implement\w*|orchestrat\w*|subagent\w*|codebase|architect\w*|monolith|microservices?|pagination|(?:build|write|create|add|split|design)\s+(?:a|an|the|this)?\s*(?:[\w-]+\s+){0,3}(?:app|service|api|module|feature|tool|mcp|worker|cli|system|component|parser|query|endpoint|middleware|monolith|microservices?|helper\s+(?:function|class|module|script|to\s+parse)))\b/i;
 const EXPLANATORY_RE = /\b(explain|teach|how does|how do|what is|what are|why does|why do|eli5|for beginners?|walk me through|ano ang|paano|bakit|ipaliwanag)\b/i;
 
 const EXPLICIT_DESIGN_PATTERNS: [RegExp, string][] = [

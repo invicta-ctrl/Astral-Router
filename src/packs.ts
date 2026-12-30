@@ -49,11 +49,15 @@ const PACK_KEYS = new Set([
   "explicitOnly", "recursive", "github", "stars", "categories", "fileAliases",
 ]);
 const RESERVED_NAMES = new Set(["custom", "aas", "principles"]);
+const ENV_SEGMENT = /^\.env/i;
 
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const isNonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
-const isInside = (v: unknown): v is string =>
-  isNonEmptyStr(v) && !isAbsolute(v) && !v.split(/[\\/]/).includes("..");
+const isInside = (v: unknown): v is string => {
+  if (!isNonEmptyStr(v)) return false;
+  if (isAbsolute(v) || /^[A-Za-z]:/.test(v) || /[\0\\]/.test(v)) return false;
+  return !v.split("/").some((p) => p === ".." || (p !== "." && /[ .]$/.test(p)) || ENV_SEGMENT.test(p));
+};
 
 function parseStringArray(v: unknown, field: string, insideOnly: boolean, minLen = 0): { ok: true; value: string[] } | { ok: false; err: string } {
   if (v === undefined && minLen === 0) return { ok: true, value: [] };
@@ -110,6 +114,12 @@ function parsePack(raw: unknown): { ok: true; data: Pack } | { ok: false; err: s
   if (!categories.ok) return { ok: false, err: categories.err };
   const fileAliases = parseRecord(raw.fileAliases, "fileAliases", true, true);
   if (!fileAliases.ok) return { ok: false, err: fileAliases.err };
+  for (const [k, val] of Object.entries(fileAliases.value)) {
+    const firstSeg = val.split("/")[0]!.toLowerCase();
+    if (RESERVED_NAMES.has(val.toLowerCase()) || RESERVED_NAMES.has(firstSeg)) {
+      return { ok: false, err: `fileAliases.${k} targets reserved name "${val}"` };
+    }
+  }
   if (raw.recursive !== undefined && typeof raw.recursive !== "boolean") return { ok: false, err: "recursive must be a boolean" };
   if (raw.github !== undefined && !isNonEmptyStr(raw.github)) return { ok: false, err: "github must be a non-empty string" };
   if (raw.stars !== undefined && (typeof raw.stars !== "number" || !Number.isInteger(raw.stars) || raw.stars < 0)) {
@@ -216,5 +226,8 @@ export function loadPacks(file = PACKS_FILE) {
   return { packs, servers, errors };
 }
 
-export const { packs, servers, errors: packErrors } = loadPacks();
+// Hook-only fast path skips parsing packs.json when hook-cache.json v6 is valid; catalog.ts loads lazily on cache miss.
+const hookFast = process.env.ASTRAL_HOOK_ONLY === "1";
+const initial = hookFast ? { packs: [] as Pack[], servers: {} as Record<string, ServerConfig>, errors: [] as string[] } : loadPacks();
+export const { packs, servers, errors: packErrors } = initial;
 export const packMeta = new Map<string, Pack>(packs.map((p) => [p.name, p]));

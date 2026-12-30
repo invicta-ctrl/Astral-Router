@@ -1,6 +1,6 @@
 # Astral Router Governance (`AGENTS.md`)
 
-**Repository Root:** `D:\Documents\Projects\Astral\router\`  
+**Repository Root:** `<workspace>/router/`  
 **Remote:** `https://github.com/invicta-ctrl/Astral-Router`
 
 ## Strict 1-Active-Worktree Policy

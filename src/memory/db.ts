@@ -111,13 +111,16 @@ function prepare(d: Database, wait: number) {
     throw new Error("memory.db was written by a newer version of Astral Router; update this copy.");
   }
   // Switching a new file to WAL can report "busy" without waiting, when processes start together.
-  for (const deadline = Date.now() + wait; ;) {
-    try {
-      d.run("PRAGMA journal_mode = WAL");
-      break;
-    } catch (error) {
-      if (Date.now() >= deadline) throw error;
-      Bun.sleepSync(20);
+  const currentMode = (d.query("PRAGMA journal_mode").get() as { journal_mode: string } | null)?.journal_mode;
+  if (currentMode?.toLowerCase() !== "wal") {
+    for (const deadline = Date.now() + wait; ;) {
+      try {
+        d.run("PRAGMA journal_mode = WAL");
+        break;
+      } catch (error) {
+        if (Date.now() >= deadline) throw error;
+        Bun.sleepSync(20);
+      }
     }
   }
   if (version() < MIGRATIONS.length) {

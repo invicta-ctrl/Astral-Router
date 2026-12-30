@@ -89,19 +89,33 @@ function buildPartnerTies(readsAsc: Event[]): Map<string, { weight: number; at: 
 
 function getLearnCache(d: ReturnType<typeof store>): LearnCache {
   const dbKey = dataDir();
-  const maxRow = d.query("SELECT COALESCE(MAX(id), 0) AS maxId FROM events").get() as { maxId: number } | null;
-  const maxOut = d.query("SELECT COALESCE(MAX(id), 0) AS maxId FROM outcomes").get() as { maxId: number } | null;
-  const maxId = Number(maxRow?.maxId ?? 0);
-  const maxOutcomeId = Number(maxOut?.maxId ?? 0);
+  const maxAll = d.query("SELECT COALESCE((SELECT MAX(id) FROM events), 0) AS maxId, COALESCE((SELECT MAX(id) FROM outcomes), 0) AS maxOut").get() as { maxId: number; maxOut: number } | null;
+  const maxId = Number(maxAll?.maxId ?? 0);
+  const maxOutcomeId = Number(maxAll?.maxOut ?? 0);
   if (cache && cache.dbKey === dbKey && cache.lastId === maxId && cache.lastOutcomeId === maxOutcomeId) {
     cacheHits++;
     return cache;
   }
   cacheMisses++;
-  const reads = d.query("SELECT id, kind, project, stack, words, skills, at FROM events WHERE kind = 'read' ORDER BY id DESC LIMIT ?").all(RECENT) as Event[];
-  const routes = d.query("SELECT id, kind, project, stack, words, skills, at FROM events WHERE kind = 'route' AND words != '' AND skills != '' ORDER BY id DESC LIMIT ?").all(RECENT) as Event[];
-  const outcomes = d.query("SELECT id, project, stack, slug, ok, via, at FROM outcomes ORDER BY id DESC LIMIT ?").all(RECENT) as OutcomeRow[];
-  const taken = new Set((d.query("SELECT DISTINCT skills FROM events WHERE kind = 'read'").all() as Event[]).map((e) => e.skills));
+  if (maxId === 0 && maxOutcomeId === 0) {
+    cache = {
+      dbKey,
+      lastId: 0,
+      lastOutcomeId: 0,
+      reads: [],
+      routes: [],
+      outcomes: [],
+      taken: new Set(),
+      readInverted: new Map(),
+      routeInverted: new Map(),
+      partnersTies: null,
+    };
+    return cache;
+  }
+  const reads = maxId > 0 ? (d.query("SELECT id, kind, project, stack, words, skills, at FROM events WHERE kind = 'read' ORDER BY id DESC LIMIT ?").all(RECENT) as Event[]) : [];
+  const routes = maxId > 0 ? (d.query("SELECT id, kind, project, stack, words, skills, at FROM events WHERE kind = 'route' AND words != '' AND skills != '' ORDER BY id DESC LIMIT ?").all(RECENT) as Event[]) : [];
+  const outcomes = maxOutcomeId > 0 ? (d.query("SELECT id, project, stack, slug, ok, via, at FROM outcomes ORDER BY id DESC LIMIT ?").all(RECENT) as OutcomeRow[]) : [];
+  const taken = reads.length > 0 ? new Set((d.query("SELECT DISTINCT skills FROM events WHERE kind = 'read'").all() as Event[]).map((e) => e.skills)) : new Set<string>();
   const readInverted = new Map<string, Event[]>();
   for (const e of reads) if (e.words && e.skills) indexEventWords(readInverted, e);
   const routeInverted = new Map<string, Event[]>();
@@ -196,7 +210,8 @@ function add(kind: Kind, project: string, stack: string, list: string[], slugs: 
   const d = store();
   const { lastInsertRowid } = d.query("INSERT INTO events (kind, project, stack, words, skills, at) VALUES (?, ?, ?, ?, ?, ?)")
     .run(kind, project, stack, list.join(" "), slugs.join("\n"), at);
-  d.query("DELETE FROM events WHERE id <= ?").run(Number(lastInsertRowid) - MAX_EVENTS);
+  const rowid = Number(lastInsertRowid);
+  if (rowid > MAX_EVENTS) d.query("DELETE FROM events WHERE id <= ?").run(rowid - MAX_EVENTS);
 }
 
 export function recordRoute(asked: string[], project: Profile | undefined, offered: string[], via: "hook" | "tool", now = Date.now()) {
@@ -209,7 +224,8 @@ export function recordOutcome(slug: string, project: Profile | undefined, succes
     const d = store();
     const { lastInsertRowid } = d.query("INSERT INTO outcomes (project, stack, slug, ok, via, at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(project?.slug ?? "", project?.stack.join(" ") ?? "", slug, success ? 1 : 0, via, now);
-    d.query("DELETE FROM outcomes WHERE id <= ?").run(Number(lastInsertRowid) - MAX_EVENTS);
+    const rowid = Number(lastInsertRowid);
+    if (rowid > MAX_EVENTS) d.query("DELETE FROM outcomes WHERE id <= ?").run(rowid - MAX_EVENTS);
   });
 }
 

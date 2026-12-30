@@ -1,5 +1,8 @@
 // Editor hooks: session-start, context <cwd>, route. A hook must never fail, so every path exits 0.
 // Modules are imported lazily so that a broken one is caught here too.
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+
 export {};
 
 /** The hook's JSON from stdin; {} when there is none or it is not an object. */
@@ -70,37 +73,56 @@ async function readBackendDelta(activeSlug?: string): Promise<string | null> {
 
 async function route(prompt: string, cwd: string) {
   const text = prompt.trim();
-  // Skip ONLY empty input, slash commands, and internal system/subagent echoes.
-  // Short valid prompts ("hi", "explain mutexes", "quick sanity check") still receive mandatory skills.
+  // Skip ONLY empty input, slash commands, and leading internal system/subagent echoes.
+  // Short valid prompts ("hi", "explain mutexes", "quick sanity check") and user questions mentioning tags still receive mandatory skills.
   if (!text || text.startsWith("/")) return "";
-  if (/<(task-notification|agent-message|cross-session-message|ci-monitor-event|side-sessions-event)\b|\[SYSTEM NOTIFICATION/.test(text)) return "";
-  const { registerProject } = await import("./memory/projects");
-  const { countRelevant } = await import("./memory/store");
-  const { isCortexReadingOff, queryCortexReadOnly } = await import("./memory/cortex-readonly");
-  const { countBusUnread } = await import("./bus");
+  if (/^\s*(?:(?:Another session sent a message:\s*)?<(?:task-notification|agent-message|cross-session-message|ci-monitor-event|side-sessions-event)\b|\[SYSTEM NOTIFICATION)/.test(text)) return "";
+  if (!text.includes("/")) process.env.ASTRAL_HOOK_ONLY = "1";
+  const routerPath = "./router"; // optional: not a literal, so type checking does not depend on it
+  const dataPath = resolve(process.env.ASTRAL_DATA || join(import.meta.dir, "..", "data"));
+  const hasMemoryDb = existsSync(join(dataPath, "memory.db"));
+  const [
+    { setBusyMs },
+    { lookupFreshProject, registerProject },
+    storeMod,
+    { isCortexReadingOff, queryCortexReadOnly },
+    { countBusUnread },
+    routerMod,
+    learnMod,
+  ] = await Promise.all([
+    import("./memory/db"),
+    import("./memory/projects"),
+    hasMemoryDb ? import("./memory/store") : Promise.resolve(null),
+    import("./memory/cortex-readonly"),
+    import("./bus"),
+    import(routerPath).catch(() => null),
+    import("./learn").catch(() => null),
+  ]);
+  setBusyMs(50);
   let project: ReturnType<typeof registerProject>;
   try {
-    project = registerProject(cwd);
+    project = lookupFreshProject(cwd) ?? registerProject(cwd);
   } catch (error) {
     console.error(`astral: ${(error as Error).message}`); // skills and global notes still apply
   }
   const cortex = queryCortexReadOnly(text, project?.slug);
   // Fail-closed: if Cortex reading_off === true (or cortex.sqlite is unreadable/corrupt), emit 0 notes and 0 bus count.
   const readingOff = cortex.blocked || (!cortex.available && isCortexReadingOff());
-  const count = readingOff ? 0 : (cortex.available && cortex.count > 0 ? cortex.count : countRelevant(text, project?.slug));
+  const count = readingOff ? 0 : (cortex.available && cortex.count > 0 ? cortex.count : (storeMod ? storeMod.countRelevant(text, project?.slug) : 0));
   const unread = readingOff ? 0 : countBusUnread(project?.slug);
   let slugs: string[] = [];
   // a bare name says too little to be opened: a few words of what the skill is for go with it
   const gist = (about: string) => (about.length > 70 ? about.slice(0, 70).replace(/\s+\S*$/, "") + "..." : about).replace(/[;()]/g, ",");
-  try {
-    const router = "./router"; // optional: not a literal, so type checking does not depend on it
-    const { route: find, SUGGEST } = await import(router);
-    const { learnedRoute } = await import("./learn");
-    const options = { ...SUGGEST, stack: project?.stack, boost: project?.preferredPacks };
-    const found = learnedRoute(text, options, project, "hook", (o) => find(text, o));
-    slugs = found.slice(0, SUGGEST.limit).map((s: { slug: string; description: string }) => `${s.slug} (${gist(s.description)})`);
-  } catch {
-    // no router, no suggestion
+  if (routerMod && learnMod) {
+    try {
+      const { route: find, SUGGEST } = routerMod;
+      const { learnedRoute } = learnMod;
+      const options = { ...SUGGEST, stack: project?.stack, boost: project?.preferredPacks };
+      const found = learnedRoute(text, options, project, "hook", (o: unknown) => find(text, o));
+      slugs = found.slice(0, SUGGEST.limit).map((s: { slug: string; description: string }) => `${s.slug} (${gist(s.description)})`);
+    } catch {
+      // no router, no suggestion
+    }
   }
   const parts = [
     slugs.length && `MANDATORY skills that fit: ${slugs.join(", ")} — call route_task BEFORE acting`,
@@ -118,7 +140,7 @@ async function route(prompt: string, cwd: string) {
 
 async function run() {
   const [command, argument] = process.argv.slice(2);
-  (await import("./memory/db")).setBusyMs(500);
+  if (command !== "route") (await import("./memory/db")).setBusyMs(500);
   if (command === "context") {
     const { context } = await import("./memory/store");
     return context(argument || process.cwd());

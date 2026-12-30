@@ -175,6 +175,26 @@ export function writeAtomic(file: string, text: string, wait = busyMs) {
   }
 }
 
+/** Pure read-only fast path for hooks: returns a fresh projects.json entry matching cwd without touching git or SQLite. */
+export function lookupFreshProject(cwd: string): Project | undefined {
+  try {
+    const given = process.platform === "win32" ? cwd.replace(/^\/([a-z])(\/|$)/i, "$1:/") : cwd;
+    const target = fold(resolve(given));
+    const projects = parse(readFileSync(join(dataDir(), "projects.json"), "utf8"));
+    if (!projects) return undefined;
+    const now = Date.now();
+    for (const entry of Object.values(projects)) {
+      if (!entry || typeof entry.lastActiveAt !== "string") continue;
+      const ts = Date.parse(entry.lastActiveAt);
+      if (!Number.isFinite(ts) || now - ts >= FRESH_MS) continue;
+      if (fold(entry.currentPath ?? "") === target || fold(entry.path) === target) return entry;
+    }
+  } catch {
+    // missing or unreadable: fall back to registerProject()
+  }
+  return undefined;
+}
+
 export function registerProject(cwd: string, wait = busyMs): Project | undefined {
   const root = findRoot(cwd);
   if (!root) return undefined;
