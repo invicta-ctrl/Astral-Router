@@ -1,10 +1,11 @@
 // Routing that learns from use, per project. A log of route and read events in data/memory.db, on this PC only.
 // Never the text of a task: only its stemmed words that the skill catalog already uses. Signed-in remote clients (a phone)
 // share the log; ASTRAL_REMOTE_LEARNING=off leaves them out.
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { named } from "./catalog";
-import { dataDir, db } from "./memory/db";
+import { dataDir, db, JOB_BANDIT_SCHEMA } from "./memory/db";
 import { findProject, registerProject, writeAtomic } from "./memory/projects";
 import { type Learned, type RouteOptions, routeText, taskWords, weight } from "./router";
 
@@ -574,4 +575,360 @@ export function statsText(cwd?: string, now = Date.now(), of?: Profile) {
     ...list("Uncovered topics", s.gaps.slice(0, 10).map((g) => `${subject(g)} ${g.skills.join(", ")}`.trim())),
     ...list("Long-tail skills opened", s.longtail.slice(0, 10).map((l) => `${l.skill} (${l.uses})`)),
   ].join("\n");
+}
+
+// ---- per-job / model contextual bandit (self-healing, bounded gain) ----
+export const BANDIT_MAX_GAIN = 0.20;
+export const BANDIT_HALF_LIFE_DAYS = 10;
+export const BANDIT_EXPLORATION_EPSILON = 0.08;
+export const BANDIT_UCB_C = 0.15;
+
+const BANDIT_LATENCY_ALPHA = 0.25;
+const BANDIT_LATENCY_BUDGET_MS = 2000;
+const BANDIT_LATENCY_MAX_PENALTY = 0.08;
+const BANDIT_MIN_SCORE_FLOOR = 0.01;
+const BANDIT_HALF_LIFE_MIN_DAYS = 7;
+const BANDIT_HALF_LIFE_MAX_DAYS = 14;
+
+let banditExplored = 0;
+
+export type BanditArm = {
+  pulls: number;
+  successes: number;
+  failures: number;
+  latencyEmaMs: number;
+  lastUpdatedMs: number;
+};
+
+type BanditRow = {
+  job_type: string;
+  model_id: string;
+  language_bucket: string;
+  domain: string;
+  pulls: number;
+  successes: number;
+  failures: number;
+  latency_ema_ms: number;
+  last_updated_ms: number;
+};
+
+export type JobOutcomeInput = {
+  jobType: string;
+  modelId: string;
+  languageBucket: string;
+  domain: string;
+  success: boolean;
+  latencyMs: number;
+  now?: number;
+  halfLifeDays?: number;
+};
+
+export type BanditScoreOpts = {
+  maxGain?: number;
+  halfLifeDays?: number;
+  ucbC?: number;
+  latencyBudgetMs?: number;
+};
+
+export type BanditScoreResult = {
+  boundedGain: number;
+  ucbBonus: number;
+  decay: number;
+  successRate: number;
+  latencyPenalty: number;
+};
+
+export type BanditCandidate = {
+  modelId: string;
+  baseScore: number;
+};
+
+export type SelectJobRouteInput = {
+  jobType: string;
+  languageBucket: string;
+  domain: string;
+  candidates: BanditCandidate[];
+  now?: number;
+  rng?: () => number;
+  epsilon?: number;
+  opts?: BanditScoreOpts;
+};
+
+export type BanditCandidateScore = {
+  modelId: string;
+  baseScore: number;
+  boundedGain: number;
+  ucbBonus: number;
+  totalScore: number;
+  pulls: number;
+  latencyEmaMs: number;
+};
+
+export type SelectJobRouteResult = {
+  selected: string;
+  explored: boolean;
+  scores: BanditCandidateScore[];
+};
+
+export type BanditSummary = {
+  arms: number;
+  explored: number;
+  clamped: number;
+  minGain: number;
+  maxGain: number;
+  bounds: [number, number];
+  epsilon: number;
+  halfLifeDays: number;
+};
+
+const clampBanditGain = (value: number, maxGain = BANDIT_MAX_GAIN) =>
+  Math.max(-maxGain, Math.min(maxGain, value));
+
+const clampHalfLife = (days?: number) =>
+  days !== undefined && Number.isFinite(days)
+    ? Math.max(BANDIT_HALF_LIFE_MIN_DAYS, Math.min(BANDIT_HALF_LIFE_MAX_DAYS, days))
+    : BANDIT_HALF_LIFE_DAYS;
+
+const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
+
+function withBanditDb<T>(dbPath: string | undefined, work: (d: Database) => T): T | undefined {
+  return quietly(() => {
+    if (!dbPath) {
+      const d = store();
+      return work(d);
+    }
+    mkdirSync(dirname(dbPath), { recursive: true });
+    const d = new Database(dbPath);
+    try {
+      d.run(`PRAGMA busy_timeout = ${WAIT_MS}`);
+      d.run("PRAGMA journal_mode = WAL");
+      d.run("PRAGMA synchronous = NORMAL");
+      d.run(JOB_BANDIT_SCHEMA);
+      return work(d);
+    } finally {
+      d.close();
+    }
+  });
+}
+
+/** Pure scorer: exponential half-life decay toward 0.0, hard gain clamp [-0.20, +0.20], and UCB1 bonus. */
+export function scoreJobCandidate(
+  arm: BanditArm,
+  totalPulls: number,
+  now = Date.now(),
+  opts: BanditScoreOpts = {},
+): BanditScoreResult {
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const maxGain = opts.maxGain !== undefined && Number.isFinite(opts.maxGain)
+    ? Math.max(0, Math.min(BANDIT_MAX_GAIN, opts.maxGain))
+    : BANDIT_MAX_GAIN;
+  const halfLifeDays = clampHalfLife(opts.halfLifeDays);
+  const ucbC = opts.ucbC !== undefined && Number.isFinite(opts.ucbC) ? Math.max(0, opts.ucbC) : BANDIT_UCB_C;
+  const latencyBudgetMs = opts.latencyBudgetMs !== undefined && Number.isFinite(opts.latencyBudgetMs) && opts.latencyBudgetMs > 0
+    ? opts.latencyBudgetMs
+    : BANDIT_LATENCY_BUDGET_MS;
+
+  const safePulls = Number.isFinite(arm.pulls) ? Math.max(0, arm.pulls) : 0;
+  const safeTotalPulls = Number.isFinite(totalPulls) ? Math.max(0, totalPulls) : 0;
+  const ucbBonus = Math.min(
+    maxGain,
+    ucbC * Math.sqrt(Math.log(safeTotalPulls + 2) / (safePulls + 1)),
+  );
+
+  const safeSuccesses = Number.isFinite(arm.successes) ? Math.max(0, arm.successes) : 0;
+  const safeFailures = Number.isFinite(arm.failures) ? Math.max(0, arm.failures) : 0;
+  const evidence = safeSuccesses + safeFailures;
+  if (safePulls <= 0 || evidence <= 0) {
+    return { boundedGain: 0, ucbBonus, decay: 1, successRate: 0.5, latencyPenalty: 0 };
+  }
+
+  const safeLastUpdatedMs = Number.isFinite(arm.lastUpdatedMs) ? arm.lastUpdatedMs : safeNow;
+  const elapsedDays = Math.max(0, safeNow - safeLastUpdatedMs) / DAY_MS;
+  const decay = Math.pow(0.5, elapsedDays / halfLifeDays);
+  // Laplace-smoothed rate prevents a single transient error from saturating the clamp.
+  const successRate = (safeSuccesses + 1) / (evidence + 2);
+  const safeLatencyEmaMs = Number.isFinite(arm.latencyEmaMs) ? arm.latencyEmaMs : 0;
+  const latencyRatio = safeLatencyEmaMs > latencyBudgetMs ? (safeLatencyEmaMs - latencyBudgetMs) / latencyBudgetMs : 0;
+  const latencyPenalty = Math.min(BANDIT_LATENCY_MAX_PENALTY, latencyRatio * 0.04);
+  // Clamp before applying decay so saturated penalties self-heal smoothly toward 0.0 over half-lives.
+  const clampedRaw = clampBanditGain((successRate - 0.5) * 0.5 - latencyPenalty, maxGain);
+  const boundedGain = clampBanditGain(clampedRaw * decay, maxGain);
+  return { boundedGain, ucbBonus, decay, successRate, latencyPenalty };
+}
+
+/** Updates decayed/accumulated counts and EMA latency (alpha=0.25) for one (job, model, language, domain) arm. */
+export function recordJobOutcome(input: JobOutcomeInput, dbPath?: string): boolean {
+  if (!enabled()) return false;
+  const now = input.now ?? Date.now();
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const halfLifeDays = clampHalfLife(input.halfLifeDays);
+  const safeLatency = Math.max(0, Number.isFinite(input.latencyMs) ? input.latencyMs : 0);
+  return withBanditDb(dbPath, (d) => {
+    d.transaction(() => {
+      const existing = d.query(
+        `SELECT pulls, successes, failures, latency_ema_ms, last_updated_ms
+         FROM job_bandit
+         WHERE job_type = ? AND model_id = ? AND language_bucket = ? AND domain = ?`,
+      ).get(input.jobType, input.modelId, input.languageBucket, input.domain) as Omit<BanditRow, "job_type" | "model_id" | "language_bucket" | "domain"> | null;
+      const existingLast = existing && Number.isFinite(existing.last_updated_ms) ? existing.last_updated_ms : safeNow;
+      const elapsedDays = existing ? Math.max(0, safeNow - existingLast) / DAY_MS : 0;
+      const decay = existing ? Math.pow(0.5, elapsedDays / halfLifeDays) : 1;
+      const pulls = (existing?.pulls ?? 0) + 1;
+      const successes = (existing?.successes ?? 0) * decay + (input.success ? 1 : 0);
+      const failures = (existing?.failures ?? 0) * decay + (input.success ? 0 : 1);
+      const latencyEmaMs = existing && existing.pulls > 0
+        ? existing.latency_ema_ms * (1 - BANDIT_LATENCY_ALPHA) + safeLatency * BANDIT_LATENCY_ALPHA
+        : safeLatency;
+      const lastUpdatedMs = existing ? Math.max(existingLast, safeNow) : safeNow;
+      d.query(
+        `INSERT INTO job_bandit (job_type, model_id, language_bucket, domain, pulls, successes, failures, latency_ema_ms, last_updated_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (job_type, model_id, language_bucket, domain) DO UPDATE SET
+           pulls = excluded.pulls,
+           successes = excluded.successes,
+           failures = excluded.failures,
+           latency_ema_ms = excluded.latency_ema_ms,
+           last_updated_ms = excluded.last_updated_ms`,
+      ).run(input.jobType, input.modelId, input.languageBucket, input.domain, pulls, successes, failures, latencyEmaMs, lastUpdatedMs);
+    }).immediate();
+    return true;
+  }) ?? false;
+}
+
+/** Selects a candidate using bounded decayed gain + UCB1, with epsilon-greedy probing of the least-recently-probed arm. */
+export function selectJobRoute(input: SelectJobRouteInput, dbPath?: string): SelectJobRouteResult {
+  if (!input.candidates.length) throw new Error("selectJobRoute requires at least one candidate");
+  const now = input.now ?? Date.now();
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  if (!enabled()) {
+    const scores = input.candidates
+      .map((c) => {
+        const baseScore = Number.isFinite(c.baseScore) ? c.baseScore : 1;
+        return {
+          modelId: c.modelId,
+          baseScore,
+          boundedGain: 0,
+          ucbBonus: 0,
+          totalScore: Math.max(BANDIT_MIN_SCORE_FLOOR, baseScore),
+          pulls: 0,
+          latencyEmaMs: 0,
+        };
+      })
+      .sort((a, b) => b.totalScore - a.totalScore || a.modelId.localeCompare(b.modelId));
+    return { selected: scores[0]!.modelId, explored: false, scores };
+  }
+
+  const rows = withBanditDb(dbPath, (d) =>
+    d.query(
+      `SELECT job_type, model_id, language_bucket, domain, pulls, successes, failures, latency_ema_ms, last_updated_ms
+       FROM job_bandit
+       WHERE job_type = ? AND language_bucket = ? AND domain = ?`,
+    ).all(input.jobType, input.languageBucket, input.domain) as BanditRow[],
+  ) ?? [];
+  const byModel = new Map(rows.map((r) => [r.model_id, r]));
+  const totalPulls = input.candidates.reduce((sum, c) => sum + (byModel.get(c.modelId)?.pulls ?? 0), 0);
+
+  const ranked = input.candidates
+    .map((c) => {
+      const baseScore = Number.isFinite(c.baseScore) ? c.baseScore : 1;
+      const row = byModel.get(c.modelId);
+      const arm: BanditArm = row
+        ? {
+            pulls: row.pulls,
+            successes: row.successes,
+            failures: row.failures,
+            latencyEmaMs: row.latency_ema_ms,
+            lastUpdatedMs: row.last_updated_ms,
+          }
+        : { pulls: 0, successes: 0, failures: 0, latencyEmaMs: 0, lastUpdatedMs: 0 };
+      const s = scoreJobCandidate(arm, totalPulls, safeNow, input.opts);
+      const totalScore = Math.max(BANDIT_MIN_SCORE_FLOOR, baseScore + s.boundedGain + s.ucbBonus);
+      return {
+        lastUpdatedMs: arm.lastUpdatedMs,
+        entry: {
+          modelId: c.modelId,
+          baseScore,
+          boundedGain: s.boundedGain,
+          ucbBonus: s.ucbBonus,
+          totalScore,
+          pulls: arm.pulls,
+          latencyEmaMs: arm.latencyEmaMs,
+        },
+      };
+    })
+    .sort((a, b) => b.entry.totalScore - a.entry.totalScore || a.entry.modelId.localeCompare(b.entry.modelId));
+
+  const eps = input.epsilon !== undefined && Number.isFinite(input.epsilon)
+    ? Math.max(0, Math.min(1, input.epsilon))
+    : BANDIT_EXPLORATION_EPSILON;
+  const roll = (input.rng ?? Math.random)();
+  let explored = false;
+  let selected = ranked[0]!.entry.modelId;
+  if (ranked.length > 1 && roll < eps) {
+    explored = true;
+    banditExplored++;
+    const nonTop = [...ranked.slice(1)].sort(
+      (a, b) => a.lastUpdatedMs - b.lastUpdatedMs || a.entry.pulls - b.entry.pulls || a.entry.modelId.localeCompare(b.entry.modelId),
+    );
+    selected = nonTop[0]!.entry.modelId;
+  }
+
+  return { selected, explored, scores: ranked.map((r) => r.entry) };
+}
+
+/** Compact (< 500 B) summary for self-learning-state.json. */
+export function banditSummary(now = Date.now(), dbPath?: string): BanditSummary {
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const empty: BanditSummary = {
+    arms: 0,
+    explored: banditExplored,
+    clamped: 0,
+    minGain: 0,
+    maxGain: 0,
+    bounds: [-BANDIT_MAX_GAIN, BANDIT_MAX_GAIN],
+    epsilon: BANDIT_EXPLORATION_EPSILON,
+    halfLifeDays: BANDIT_HALF_LIFE_DAYS,
+  };
+  if (dbPath && !existsSync(dbPath)) return empty;
+  if (!enabled() && !dbPath) return empty;
+  const rows = withBanditDb(dbPath, (d) =>
+    d.query("SELECT job_type, model_id, language_bucket, domain, pulls, successes, failures, latency_ema_ms, last_updated_ms FROM job_bandit").all() as BanditRow[],
+  );
+  if (!rows?.length) return empty;
+
+  const sliceTotals = new Map<string, number>();
+  for (const r of rows) {
+    const key = `${r.job_type}\n${r.language_bucket}\n${r.domain}`;
+    sliceTotals.set(key, (sliceTotals.get(key) ?? 0) + r.pulls);
+  }
+  let clamped = 0;
+  let minGain = Infinity;
+  let maxGain = -Infinity;
+  for (const r of rows) {
+    const totalPulls = sliceTotals.get(`${r.job_type}\n${r.language_bucket}\n${r.domain}`) ?? r.pulls;
+    const { boundedGain } = scoreJobCandidate(
+      {
+        pulls: r.pulls,
+        successes: r.successes,
+        failures: r.failures,
+        latencyEmaMs: r.latency_ema_ms,
+        lastUpdatedMs: r.last_updated_ms,
+      },
+      totalPulls,
+      safeNow,
+    );
+    if (Math.abs(boundedGain) >= BANDIT_MAX_GAIN - 1e-4) clamped++;
+    if (boundedGain < minGain) minGain = boundedGain;
+    if (boundedGain > maxGain) maxGain = boundedGain;
+  }
+  return {
+    arms: rows.length,
+    explored: banditExplored,
+    clamped,
+    minGain: round4(minGain),
+    maxGain: round4(maxGain),
+    bounds: [-BANDIT_MAX_GAIN, BANDIT_MAX_GAIN],
+    epsilon: BANDIT_EXPLORATION_EPSILON,
+    halfLifeDays: BANDIT_HALF_LIFE_DAYS,
+  };
 }

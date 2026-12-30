@@ -64,6 +64,21 @@ export const MIGRATIONS = [`
   CREATE INDEX outcomes_at ON outcomes (at);
 `];
 
+export const JOB_BANDIT_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS job_bandit (
+    job_type TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    language_bucket TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    pulls INTEGER NOT NULL DEFAULT 0,
+    successes REAL NOT NULL DEFAULT 0,
+    failures REAL NOT NULL DEFAULT 0,
+    latency_ema_ms REAL NOT NULL DEFAULT 0,
+    last_updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (job_type, model_id, language_bucket, domain)
+  );
+`;
+
 const open = new Map<string, Database>();
 
 /** How long to wait for another process. Hooks lower it before the database is opened, so a prompt never waits. */
@@ -110,6 +125,10 @@ function prepare(d: Database, wait: number) {
       for (let v = version(); v < MIGRATIONS.length; v++) d.run(MIGRATIONS[v]!);
       d.run(`PRAGMA user_version = ${MIGRATIONS.length}`);
     }).immediate();
+  }
+  // Added outside MIGRATIONS so user_version stays 3 for older hooks and v3 tests.
+  if (!d.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'job_bandit'").get()) {
+    d.run(JOB_BANDIT_SCHEMA);
   }
 }
 
