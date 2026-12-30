@@ -626,8 +626,8 @@ export default {
       return new Response("Not found", { status: 404 });
     }
 
-    // ---- MCP Endpoint (Always-On) ----
-    if (pathname !== "/mcp") return new Response("Not found", { status: 404 });
+    // ---- MCP Endpoint (Always-On: accepts both /mcp and bare root /) ----
+    if (pathname !== "/mcp" && pathname !== "/") return new Response("Not found", { status: 404 });
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: MCP_CORS });
 
     const denied = oauth.guard(request);

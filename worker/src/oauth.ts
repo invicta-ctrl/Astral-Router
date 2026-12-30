@@ -250,6 +250,12 @@ export function createWorkerOAuth(opts: {
     return undefined;
   }
 
+  function validResource(origin: string, value: string | null): string | undefined {
+    if (!value) return `${origin}/mcp`;
+    const norm = value.replace(/\/+$/, "");
+    return norm === origin || norm === `${origin}/mcp` ? norm : undefined;
+  }
+
   async function register(request: Request) {
     const body = await readBody(request, MAX_BODY);
     if (body.tooLarge) return fail("invalid_client_metadata", 413);
@@ -289,18 +295,18 @@ export function createWorkerOAuth(opts: {
       return problem("Unknown application or redirect address. Remove the connector and add it again.", 400);
     }
     const state = params.get("state");
-    const resource = `${origin}/mcp`;
+    const aud = validResource(origin, params.get("resource"));
     const challenge = params.get("code_challenge") ?? "";
     const error = !params.get("response_type") ? "invalid_request"
       : params.get("response_type") !== "code" ? "unsupported_response_type"
       : params.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge) ? "invalid_request"
-      : (params.get("resource") ?? resource) !== resource ? "invalid_target"
+      : !aud ? "invalid_target"
       : undefined;
     if (error) return redirect(redirectUri, { error, state });
 
     const approve = () => redirect(redirectUri, {
       code: seal({
-        t: "code", cid: clientId!, uri: redirectUri, aud: resource, challenge,
+        t: "code", cid: clientId!, uri: redirectUri, aud: aud!, challenge,
         jti: randomBytes(16).toString("base64url"), exp: seconds() + CODE_SECONDS,
       }),
       state,
@@ -462,13 +468,15 @@ export function createWorkerOAuth(opts: {
       if (!code || code.cid !== clientId || code.uri !== params.get("redirect_uri") || !timingSafeSame(s256(verifier), code.challenge!) || usedCodes.has(code.jti!)) {
         return fail("invalid_grant");
       }
-      if ((params.get("resource") ?? code.aud) !== code.aud) return fail("invalid_target");
+      const reqRes = params.get("resource");
+      if (reqRes && validResource(origin, reqRes) !== code.aud) return fail("invalid_target");
       usedCodes.set(code.jti!, code.exp!);
       aud = code.aud!;
     } else {
       const refresh = unseal(params.get("refresh_token"), "refresh");
       if (!refresh || refresh.cid !== clientId) return fail("invalid_grant");
-      if ((params.get("resource") ?? refresh.aud) !== refresh.aud) return fail("invalid_target");
+      const reqRes = params.get("resource");
+      if (reqRes && validResource(origin, reqRes) !== refresh.aud) return fail("invalid_target");
       aud = refresh.aud!;
     }
 
@@ -503,7 +511,7 @@ export function createWorkerOAuth(opts: {
         });
       }
       return json({
-        resource: `${origin}/mcp`,
+        resource: path.endsWith("/mcp") ? `${origin}/mcp` : origin,
         authorization_servers: [origin],
         resource_name: resourceName,
       });
@@ -519,9 +527,12 @@ export function createWorkerOAuth(opts: {
     const sent = /^Bearer +(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
     if (sent && timingSafeSame(sent, token)) return;
     const origin = originOf(request);
-    if (sent && origin && unseal(sent, "access")?.aud === `${origin}/mcp`) return;
+    const tokAud = sent ? unseal(sent, "access")?.aud : undefined;
+    if (origin && (tokAud === `${origin}/mcp` || tokAud === origin)) return;
+    const reqPath = new URL(request.url).pathname;
+    const metaSuffix = reqPath === "/mcp" ? "/mcp" : "";
     const challenge = [
-      origin && `resource_metadata="${origin}${RESOURCE_METADATA}/mcp"`,
+      origin && `resource_metadata="${origin}${RESOURCE_METADATA}${metaSuffix}"`,
       sent && 'error="invalid_token"',
     ].filter(Boolean).join(", ");
     return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": `Bearer ${challenge}`.trim(), ...CORS } });

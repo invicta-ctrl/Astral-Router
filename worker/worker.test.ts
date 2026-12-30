@@ -39,11 +39,20 @@ test("astral-router-worker: sync upsert, MCP handshake, auto-inline route_task, 
   const env: Env = { DB: makeMemoryD1(), ROUTER_TOKEN: TOKEN, ROUTER_PUBLIC_HOST: HOST };
   const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json", Host: HOST };
 
-  // 1. CORS preflight & auth guard
+  // 1. CORS preflight & auth guard (both /mcp and bare root / for Claude Custom Connectors)
   const opt = await worker.fetch(new Request(`${ORIGIN}/mcp`, { method: "OPTIONS" }), env);
   expect(opt.status).toBe(204);
   const unauth = await worker.fetch(new Request(`${ORIGIN}/mcp`, { method: "POST" }), env);
   expect(unauth.status).toBe(401);
+  const rootUnauth = await worker.fetch(new Request(`${ORIGIN}/`, { method: "POST" }), env);
+  expect(rootUnauth.status).toBe(401);
+  expect(rootUnauth.headers.get("www-authenticate")).toContain(`resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`);
+  const rootPing = await (await worker.fetch(new Request(`${ORIGIN}/`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }),
+  }), env)).json() as any;
+  expect(rootPing.result).toEqual({});
 
   // 2. Push skills + AAS + ref via Sync API
   const up = await worker.fetch(
