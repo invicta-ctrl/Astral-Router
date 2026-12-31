@@ -47,3 +47,5 @@ bun run audit-routing   # with the packs installed: how often everyday requests 
 - See `..\cortex\docs\SESSION-ADAPTERS.md` for the 3-step recipe to register new MCPs and future agent adapters.
 
 See [SECURITY.md](SECURITY.md) for security boundaries and reporting.
+2027.
+[![M8ven Score](https://m8ven.ai/badge/mcp/invicta-ctrl-astral-router-8p29m4?v=5e7be0d6fc103f0b35f32a5ec170defa)](https://m8ven.ai/mcp/invicta-ctrl-astral-router-8p29m4?s=readme)
