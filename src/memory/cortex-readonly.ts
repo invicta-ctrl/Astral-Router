@@ -2,7 +2,7 @@
 // Honors reading_off === true fail-closed (returns blocked: true, count: 0).
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -20,24 +20,37 @@ function conventionDomainBit(domain: string): number {
 
 let cachedMask: { path: string; mtimeMs: number; mask: Uint8Array } | null = null;
 
-/** Reads the <= 64 KB `convention:*` domain bitmask out of `brain.bin` for < 0.05 ms lookup. */
+/**
+ * Reads ONLY the 64B header + <= 64 KB `convention:*` domain bitmask slice out of `brain.bin`,
+ * cached by file `mtimeMs` for < 0.05 ms lookups (never reads the full 4.64 MB file).
+ */
 export function hasConventionInBitmask(domain: string, dbPath?: string | null): boolean {
   const target = dbPath ?? resolveCortexDbPath();
   if (!target) return false;
   const binPath = join(dirname(target), "brain.bin");
   if (!existsSync(binPath)) return false;
   try {
-    const buf = readFileSync(binPath);
-    if (buf.byteLength < 64) return false;
-    const view = new DataView(buf.buffer, buf.byteOffset, 64);
-    if (view.getUint32(0, true) !== BRAIN_BIN_MAGIC) return false;
-    const offMask = view.getUint32(32, true);
-    const maskLen = view.getUint32(36, true);
-    if (maskLen === 0 || offMask + maskLen > buf.byteLength) return false;
-    const mask = new Uint8Array(buf.buffer, buf.byteOffset + offMask, Math.min(CONVENTION_MASK_BYTES, maskLen));
-    cachedMask = { path: binPath, mtimeMs: Date.now(), mask };
+    const mtimeMs = statSync(binPath).mtimeMs;
+    if (!cachedMask || cachedMask.path !== binPath || cachedMask.mtimeMs !== mtimeMs) {
+      const fd = openSync(binPath, "r");
+      try {
+        const headerBuf = Buffer.allocUnsafe(64);
+        if (readSync(fd, headerBuf, 0, 64, 0) < 64) return false;
+        const view = new DataView(headerBuf.buffer, headerBuf.byteOffset, 64);
+        if (view.getUint32(0, true) !== BRAIN_BIN_MAGIC) return false;
+        const offMask = view.getUint32(32, true);
+        const maskLen = Math.min(CONVENTION_MASK_BYTES, view.getUint32(36, true));
+        if (maskLen === 0) return false;
+        const mask = new Uint8Array(maskLen);
+        const bytesRead = readSync(fd, mask, 0, maskLen, offMask);
+        if (bytesRead < maskLen) return false;
+        cachedMask = { path: binPath, mtimeMs, mask };
+      } finally {
+        closeSync(fd);
+      }
+    }
     const bit = conventionDomainBit(domain);
-    return ((mask[bit >>> 3] ?? 0) & (1 << (bit & 7))) !== 0;
+    return ((cachedMask.mask[bit >>> 3] ?? 0) & (1 << (bit & 7))) !== 0;
   } catch {
     return false;
   }
@@ -90,7 +103,7 @@ export function cortexSeparatedContext(
       const convRows = db
         .query(
           `SELECT title FROM engrams
-           WHERE redacted = 0 AND author_role = 'self' AND tags_json LIKE '%"convention:%'
+           WHERE private = 0 AND redacted = 0 AND author_role = 'self' AND tags_json LIKE '%"convention:%'
            ORDER BY created_at DESC LIMIT 8`,
         )
         .all() as Array<{ title: string }>;
@@ -110,7 +123,7 @@ export function cortexSeparatedContext(
           .query(
             `SELECT title FROM engrams
              WHERE private = 0 AND redacted = 0 AND author_role = 'self' AND shelf = 'kept'
-               AND tags_json NOT LIKE '%"layer:ai-ops"%'
+               AND tags_json NOT LIKE '%"layer:tool"%' AND tags_json NOT LIKE '%"layer:ai-ops"%'
              ORDER BY created_at DESC LIMIT 6`,
           )
           .all()) as Array<{ title: string }>;
@@ -121,7 +134,7 @@ export function cortexSeparatedContext(
           .query(
             `SELECT title FROM engrams
              WHERE private = 0 AND redacted = 0 AND author_role = 'ai' AND project_slug = ?
-               AND tags_json NOT LIKE '%"layer:tool"%'
+               AND tags_json NOT LIKE '%"layer:tool"%' AND tags_json NOT LIKE '%"layer:ai-ops"%'
              ORDER BY created_at DESC LIMIT 4`,
           )
           .all(projectSlug)
@@ -129,6 +142,7 @@ export function cortexSeparatedContext(
           .query(
             `SELECT title FROM engrams
              WHERE private = 0 AND redacted = 0 AND author_role = 'ai' AND shelf = 'kept'
+               AND tags_json NOT LIKE '%"layer:tool"%' AND tags_json NOT LIKE '%"layer:ai-ops"%'
              ORDER BY created_at DESC LIMIT 4`,
           )
           .all()) as Array<{ title: string }>;
