@@ -4,7 +4,155 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+
+const CONVENTION_MASK_BYTES = 65_536;
+const BRAIN_BIN_MAGIC = 0x4e494241;
+
+function conventionDomainBit(domain: string): number {
+  const key = domain.trim().toLowerCase().replace(/^convention:/, "");
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h = Math.imul(h ^ key.charCodeAt(i), 16777619) >>> 0;
+  }
+  return h & (CONVENTION_MASK_BYTES * 8 - 1);
+}
+
+let cachedMask: { path: string; mtimeMs: number; mask: Uint8Array } | null = null;
+
+/** Reads the <= 64 KB `convention:*` domain bitmask out of `brain.bin` for < 0.05 ms lookup. */
+export function hasConventionInBitmask(domain: string, dbPath?: string | null): boolean {
+  const target = dbPath ?? resolveCortexDbPath();
+  if (!target) return false;
+  const binPath = join(dirname(target), "brain.bin");
+  if (!existsSync(binPath)) return false;
+  try {
+    const buf = readFileSync(binPath);
+    if (buf.byteLength < 64) return false;
+    const view = new DataView(buf.buffer, buf.byteOffset, 64);
+    if (view.getUint32(0, true) !== BRAIN_BIN_MAGIC) return false;
+    const offMask = view.getUint32(32, true);
+    const maskLen = view.getUint32(36, true);
+    if (maskLen === 0 || offMask + maskLen > buf.byteLength) return false;
+    const mask = new Uint8Array(buf.buffer, buf.byteOffset + offMask, Math.min(CONVENTION_MASK_BYTES, maskLen));
+    cachedMask = { path: binPath, mtimeMs: Date.now(), mask };
+    const bit = conventionDomainBit(domain);
+    return ((mask[bit >>> 3] ?? 0) & (1 << (bit & 7))) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+export interface SeparatedContextBlocks {
+  available: boolean;
+  blocked: boolean;
+  userTruth: string[];
+  projectEvidence: string[];
+  agentMemory: string[];
+  formatted: string;
+}
+
+/**
+ * Returns strictly separated context blocks for every routed task:
+ *   [USER_TRUTH / CONVENTIONS]  — owner `convention:*` nodes (fast < 64 KB bitmask gated)
+ *   [PROJECT_EVIDENCE]          — self-authored kept records for this project
+ *   [AGENT_MEMORY]              — AI-authored playbooks/sessions (strictly separate layer)
+ * Honors `reading_off === true` fail-closed.
+ */
+export function cortexSeparatedContext(
+  projectSlug?: string,
+  domainHint?: string,
+  dbPath?: string | null,
+): SeparatedContextBlocks {
+  const empty: SeparatedContextBlocks = {
+    available: false,
+    blocked: false,
+    userTruth: [],
+    projectEvidence: [],
+    agentMemory: [],
+    formatted: "",
+  };
+  const target = dbPath ?? resolveCortexDbPath();
+  if (!target || !existsSync(target)) return empty;
+
+  let db: Database | null = null;
+  try {
+    db = new Database(target, { readonly: true });
+    db.exec("PRAGMA busy_timeout = 250;");
+    const readOff = db.query("SELECT value FROM settings WHERE key = 'reading_off'").get() as { value?: string } | null;
+    if (readOff?.value === "true") {
+      return { ...empty, available: true, blocked: true };
+    }
+
+    const userTruth: string[] = [];
+    const wantConventions = !domainHint || hasConventionInBitmask(domainHint, target) || !cachedMask;
+    if (wantConventions) {
+      const convRows = db
+        .query(
+          `SELECT title FROM engrams
+           WHERE redacted = 0 AND author_role = 'self' AND tags_json LIKE '%"convention:%'
+           ORDER BY created_at DESC LIMIT 8`,
+        )
+        .all() as Array<{ title: string }>;
+      for (const r of convRows) userTruth.push(r.title);
+    }
+
+    const evidenceRows = (projectSlug
+      ? db
+          .query(
+            `SELECT title FROM engrams
+             WHERE private = 0 AND redacted = 0 AND author_role = 'self' AND project_slug = ?
+               AND tags_json NOT LIKE '%"layer:tool"%' AND tags_json NOT LIKE '%"layer:ai-ops"%'
+             ORDER BY CASE WHEN shelf = 'kept' THEN 0 ELSE 1 END, created_at DESC LIMIT 6`,
+          )
+          .all(projectSlug)
+      : db
+          .query(
+            `SELECT title FROM engrams
+             WHERE private = 0 AND redacted = 0 AND author_role = 'self' AND shelf = 'kept'
+               AND tags_json NOT LIKE '%"layer:ai-ops"%'
+             ORDER BY created_at DESC LIMIT 6`,
+          )
+          .all()) as Array<{ title: string }>;
+    const projectEvidence = evidenceRows.map((r) => r.title);
+
+    const agentRows = (projectSlug
+      ? db
+          .query(
+            `SELECT title FROM engrams
+             WHERE private = 0 AND redacted = 0 AND author_role = 'ai' AND project_slug = ?
+               AND tags_json NOT LIKE '%"layer:tool"%'
+             ORDER BY created_at DESC LIMIT 4`,
+          )
+          .all(projectSlug)
+      : db
+          .query(
+            `SELECT title FROM engrams
+             WHERE private = 0 AND redacted = 0 AND author_role = 'ai' AND shelf = 'kept'
+             ORDER BY created_at DESC LIMIT 4`,
+          )
+          .all()) as Array<{ title: string }>;
+    const agentMemory = agentRows.map((r) => r.title);
+
+    const sections: string[] = [];
+    if (userTruth.length) sections.push(`[USER_TRUTH / CONVENTIONS]\n${userTruth.map((t) => `- ${t}`).join("\n")}`);
+    if (projectEvidence.length) sections.push(`[PROJECT_EVIDENCE]\n${projectEvidence.map((t) => `- ${t}`).join("\n")}`);
+    if (agentMemory.length) sections.push(`[AGENT_MEMORY]\n${agentMemory.map((t) => `- ${t}`).join("\n")}`);
+
+    return {
+      available: true,
+      blocked: false,
+      userTruth,
+      projectEvidence,
+      agentMemory,
+      formatted: sections.join("\n\n"),
+    };
+  } catch {
+    return { ...empty, available: true, blocked: true };
+  } finally {
+    db?.close();
+  }
+}
 
 export interface CortexReadOnlyResult {
   available: boolean;
