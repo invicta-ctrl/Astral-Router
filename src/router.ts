@@ -5,6 +5,7 @@ import { areOverlapping, type CandidateMatch, differentiateCandidates, hasBounde
 import { classifyRoutingDepth, type InvocationStyle, resolveMandatorySlugs, type RoutingDepth, type RoutingDepthDecision, TIER2_CATEGORY_FLOOR } from "./hierarchy";
 export { classifyRoutingDepth, type InvocationStyle, type RoutingDepth, type RoutingDepthDecision };
 import { readToolFriction } from "./learn";
+import { cortexSeparatedContext } from "./memory/cortex-readonly";
 import { type ServerConfig, servers as defaultServers } from "./packs";
 import { type Manifest, readManifest } from "./proxy/manifest";
 import { SUBAGENT_ROLES, SYNERGIES, TRIGGER_BOOSTS } from "./synergies";
@@ -309,6 +310,12 @@ export type RouteOptions = {
   inlinePrimary?: boolean;
   /** Force full 5-tier mandatory routing regardless of prompt complexity. */
   forceFull?: boolean;
+  /** Optional project slug to scope separated `[PROJECT_EVIDENCE]` and `[AGENT_MEMORY]` injection. */
+  projectSlug?: string;
+  /** Optional override for read-only Cortex DB path (used in tests). */
+  cortexDbPath?: string | null;
+  /** Set false to omit separated Cortex context blocks from routeText(). */
+  injectContext?: boolean;
 };
 
 const askedWords = (text: string) => words(SAME.reduce((t, [from, to]) => t.replace(from, to), text));
@@ -943,6 +950,13 @@ export function routeText(task: string, options: RouteOptions = {}) {
   }
   for (const dt of domainTools) {
     blocks.push(`Built-in tool (${dt.tool}): ${dt.reason}`);
+  }
+  if (options.injectContext !== false) {
+    const domainHint = categories[0] ?? undefined;
+    const ctx = cortexSeparatedContext(options.projectSlug, domainHint, options.cortexDbPath);
+    if (ctx.available && !ctx.blocked && ctx.formatted) {
+      blocks.push(ctx.formatted);
+    }
   }
   if (also.length) blocks.push(`Also available: ${also.map((s) => s.slug).join(", ")}`);
   return blocks.join("\n\n");

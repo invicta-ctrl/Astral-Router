@@ -84,7 +84,6 @@ async function route(prompt: string, cwd: string) {
   const [
     { setBusyMs },
     { lookupFreshProject, registerProject },
-    storeMod,
     { isCortexReadingOff, queryCortexReadOnly },
     { countBusUnread },
     routerMod,
@@ -92,7 +91,6 @@ async function route(prompt: string, cwd: string) {
   ] = await Promise.all([
     import("./memory/db"),
     import("./memory/projects"),
-    hasMemoryDb ? import("./memory/store") : Promise.resolve(null),
     import("./memory/cortex-readonly"),
     import("./bus"),
     import(routerPath).catch(() => null),
@@ -108,7 +106,14 @@ async function route(prompt: string, cwd: string) {
   const cortex = queryCortexReadOnly(text, project?.slug);
   // Fail-closed: if Cortex reading_off === true (or cortex.sqlite is unreadable/corrupt), emit 0 notes and 0 bus count.
   const readingOff = cortex.blocked || (!cortex.available && isCortexReadingOff());
-  const count = readingOff ? 0 : (cortex.available && cortex.count > 0 ? cortex.count : (storeMod ? storeMod.countRelevant(text, project?.slug) : 0));
+  // Lazy-import memory/store only when Cortex has no hits (saves cold-start module parse on the common path).
+  const count = readingOff
+    ? 0
+    : cortex.available && cortex.count > 0
+      ? cortex.count
+      : hasMemoryDb
+        ? (await import("./memory/store")).countRelevant(text, project?.slug)
+        : 0;
   const unread = readingOff ? 0 : countBusUnread(project?.slug);
   let slugs: string[] = [];
   let bareSlugs: string[] = [];
